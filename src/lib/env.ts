@@ -15,6 +15,8 @@ export const env = {
   syncInterval: Number(process.env.SYNC_INTERVAL ?? 300),
   syncWindow: Number(process.env.SYNC_WINDOW ?? 900),
   backfillDias: Number(process.env.BACKFILL_DIAS ?? 400),
+  // Desligado de proposito: a carga historica sao milhares de requisicoes.
+  backfillAutomatico: /^(1|true|sim)$/i.test(process.env.BACKFILL_AUTOMATICO ?? ''),
   syncPausaMs: Number(process.env.SYNC_PAUSA_MS ?? 400),
   dbPath: process.env.DB_PATH ?? './data/chatwoot-bi.db',
   // Em producao aponta para dentro do volume, senao os usuarios somem a cada deploy.

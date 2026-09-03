@@ -34,14 +34,25 @@ export function startScheduler() {
   void (async () => {
     try {
       await syncReferenceData()
+
+      // A carga historica NAO roda sozinha. Ela pagina a conta inteira do
+      // Chatwoot — milhares de requisicoes — e ja causou reclamacao quando
+      // disparava a cada boot. Fica sob comando explicito:
+      //   POST /api/sync?tipo=backfill
+      // ou BACKFILL_AUTOMATICO=true, para quem sabe o que esta pedindo.
       if (needsBackfill()) {
-        console.log('[chatwoot-bi] primeira execucao: iniciando carga historica...')
-        await runBackfill((p) => {
-          if (p.page % 20 === 0) console.log(`[chatwoot-bi] backfill pagina ${p.page} - ${p.fetched}/${p.total}`)
-          publish('backfill')
-        })
-        console.log('[chatwoot-bi] carga historica concluida.')
-        publish('sync')
+        if (env.backfillAutomatico) {
+          console.log('[chatwoot-bi] BACKFILL_AUTOMATICO ligado: iniciando carga historica...')
+          await runBackfill((p) => {
+            if (p.page % 20 === 0) console.log(`[chatwoot-bi] backfill pagina ${p.page} - ${p.fetched}/${p.total}`)
+            publish('backfill')
+          })
+          console.log('[chatwoot-bi] carga historica concluida.')
+          publish('sync')
+        } else {
+          console.log('[chatwoot-bi] banco sem historico do Chatwoot. A carga NAO sera feita sozinha.')
+          console.log('[chatwoot-bi] Envie o chatwoot-bi.db para o volume, ou rode: POST /api/sync?tipo=backfill')
+        }
       }
     } catch (e) {
       console.error('[chatwoot-bi] falha na carga inicial:', e)
