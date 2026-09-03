@@ -83,15 +83,25 @@ O EasyPanel mostra o caminho real do volume no host. Se preferir, o painel dele 
 
 ---
 
-## 6. Criar o primeiro usuário
+## 6. Levar os usuários
 
-Ainda não existe nenhum — ninguém consegue entrar. No terminal do container:
+O usuário **`admin@rededossonhos.com.br`** já está criado e testado aqui na sua máquina, em `config/usuarios.json`. O arquivo guarda só o hash scrypt — a senha em texto não existe em lugar nenhum.
 
-```bash
-node scripts/usuario.mjs raphael SuaSenhaAqui
+Envie esse arquivo junto com o banco, para dentro do volume:
+
+```
+/app/data/config/usuarios.json
 ```
 
-Repita para cada pessoa da equipe. O arquivo vai para `/app/data/config/usuarios.json`, dentro do volume, então sobrevive aos deploys.
+Como alternativa, crie direto no terminal do container:
+
+```bash
+node scripts/usuario.mjs admin@rededossonhos.com.br SuaSenhaAqui
+```
+
+Use o mesmo comando para cada pessoa da equipe, ou para trocar uma senha. Como fica dentro do volume, sobrevive aos deploys.
+
+> **Troque essa senha depois do primeiro acesso.** Ela foi digitada numa conversa, e conversa fica gravada. Enquanto isso não acontece, ela é a chave do faturamento inteiro da rede.
 
 ---
 
