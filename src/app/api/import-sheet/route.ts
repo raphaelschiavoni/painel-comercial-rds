@@ -1,0 +1,27 @@
+import '@/lib/boot'
+import { NextResponse } from 'next/server'
+import { publish } from '@/lib/bus'
+import { env } from '@/lib/env'
+import { importarPlanilha } from '@/lib/sheet'
+import { statusPlanilha } from '@/lib/metrics-sheet'
+
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+export const maxDuration = 300
+
+export async function GET() {
+  return NextResponse.json({ sheetId: env.sheetId || null, ...statusPlanilha() })
+}
+
+export async function POST() {
+  if (!env.sheetId) {
+    return NextResponse.json({ erro: 'SHEET_ID nao configurado no .env' }, { status: 400 })
+  }
+  try {
+    const r = await importarPlanilha()
+    publish('planilha')
+    return NextResponse.json({ ok: true, ...r })
+  } catch (e) {
+    return NextResponse.json({ erro: e instanceof Error ? e.message : String(e) }, { status: 500 })
+  }
+}

@@ -1,0 +1,11 @@
+node_modules
+.next
+.next-build
+data
+.env
+.env.local
+.git
+*.md
+scripts/seed-demo.mjs
+scripts/dev-demo.mjs
+config/usuarios.json

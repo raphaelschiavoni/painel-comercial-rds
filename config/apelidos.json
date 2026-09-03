@@ -1,0 +1,7 @@
+{
+  "_comentario": "Unifica grafias diferentes da mesma pessoa ou equipe. A chave e como aparece na planilha (ignora maiuscula e acento); o valor e o nome que o painel mostra. Depois de editar, rode POST /api/import-sheet ou reinicie o painel.",
+  "atendentes": {
+    "Gabrielli Berteli": "Gabrielli"
+  },
+  "equipes": {}
+}

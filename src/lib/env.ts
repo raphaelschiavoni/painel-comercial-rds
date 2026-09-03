@@ -1,0 +1,32 @@
+function req(name: string, fallback?: string): string {
+  const v = process.env[name] ?? fallback
+  if (v === undefined || v === '') throw new Error(`Variavel de ambiente ausente: ${name}`)
+  return v
+}
+
+export const env = {
+  chatwootUrl: (process.env.CHATWOOT_URL ?? '').replace(/\/+$/, ''),
+  accountId: process.env.CHATWOOT_ACCOUNT_ID ?? '1',
+  token: process.env.CHATWOOT_TOKEN ?? '',
+  attrValor: process.env.ATTR_VALOR ?? 'valor_faturado',
+  attrMotivo: process.env.ATTR_MOTIVO_NAO_VENDA ?? 'nao_venda',
+  attrReserva: process.env.ATTR_RESERVA ?? 'reserva',
+  labelVenda: process.env.LABEL_VENDA ?? 'venda_lancada',
+  syncInterval: Number(process.env.SYNC_INTERVAL ?? 300),
+  syncWindow: Number(process.env.SYNC_WINDOW ?? 900),
+  backfillDias: Number(process.env.BACKFILL_DIAS ?? 400),
+  syncPausaMs: Number(process.env.SYNC_PAUSA_MS ?? 400),
+  dbPath: process.env.DB_PATH ?? './data/chatwoot-bi.db',
+  // Em producao aponta para dentro do volume, senao os usuarios somem a cada deploy.
+  configDir: (process.env.CONFIG_DIR ?? 'config').replace(/[\/]+$/, ''),
+  webhookSecret: process.env.WEBHOOK_SECRET ?? '',
+  sheetId: process.env.SHEET_ID ?? '',
+  sheetInterval: Number(process.env.SHEET_INTERVAL ?? 900),
+  limiteSuspeito: Number(process.env.LIMITE_VALOR_SUSPEITO ?? 300000),
+}
+
+export function assertConfigured() {
+  if (!env.chatwootUrl) throw new Error('CHATWOOT_URL nao configurada')
+  if (!env.token) throw new Error('CHATWOOT_TOKEN nao configurado')
+  req('CHATWOOT_ACCOUNT_ID', env.accountId)
+}
