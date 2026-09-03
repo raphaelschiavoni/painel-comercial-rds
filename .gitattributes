@@ -1,0 +1,8 @@
+# O container roda Alpine: script com fim de linha CRLF nao executa
+# ("bad interpreter"). Forcamos LF para tudo que o Linux vai ler.
+* text=auto eol=lf
+*.sh    text eol=lf
+Dockerfile text eol=lf
+*.png   binary
+*.webp  binary
+*.ico   binary
