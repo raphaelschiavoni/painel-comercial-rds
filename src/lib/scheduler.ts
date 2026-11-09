@@ -2,6 +2,7 @@ import { env } from './env'
 import { publish } from './bus'
 import { needsBackfill, runBackfill, syncIncremental, syncReferenceData } from './sync'
 import { importarPlanilha } from './sheet'
+import { reconstruirIdentidades } from './identidade'
 
 const g = globalThis as unknown as { __cwbi_sched?: boolean }
 
@@ -14,13 +15,15 @@ export function startScheduler() {
     void (async () => {
       try {
         const r = await importarPlanilha()
+        const id = reconstruirIdentidades()
         console.log(`[chatwoot-bi] planilha importada: ${r.vendas} vendas em ${r.abas} abas (${r.totalizadoresDescartados} totalizadores descartados, ${r.suspeitas} a revisar).`)
+        console.log(`[chatwoot-bi] identidades: ${id.identidades} pessoas em ${id.grafias} grafias (${id.fundidas} com mais de uma grafia, ${id.sairam} fora do Chatwoot).`)
         publish('planilha')
       } catch (e) {
         console.error('[chatwoot-bi] import da planilha falhou:', e instanceof Error ? e.message : e)
       }
       setInterval(async () => {
-        try { await importarPlanilha(); publish('planilha') }
+        try { await importarPlanilha(); reconstruirIdentidades(); publish('planilha') }
         catch (e) { console.error('[chatwoot-bi] reimport da planilha falhou:', e instanceof Error ? e.message : e) }
       }, Math.max(300, env.sheetInterval) * 1000)
     })()

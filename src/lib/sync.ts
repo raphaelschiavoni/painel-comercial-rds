@@ -2,6 +2,7 @@ import { listAgents, listConversations, listInboxes, type CwConversation } from 
 import { env } from './env'
 import { norm, pickAttr, toMoney, toText } from './parse'
 import { getMeta, logSync, setMeta, upsertAgents, upsertConversations, upsertInboxes, type ConversationRow } from './db'
+import { reconstruirIdentidades } from './identidade'
 
 /** Converte a conversa da API no formato achatado que o painel consulta. */
 export function mapConversation(c: CwConversation): ConversationRow {
@@ -35,7 +36,10 @@ export async function syncReferenceData() {
     id: a.id, name: a.available_name ?? a.name, email: a.email, thumbnail: a.thumbnail, role: a.role,
   })))
   upsertInboxes(inboxes.map((i) => ({ id: i.id, name: i.name, channel_type: i.channel_type })))
-  return { agents: agents.length, inboxes: inboxes.length }
+  // A lista de usuarios do Chatwoot e o que decide quem saiu da empresa e qual
+  // grafia de nome e a oficial, entao as identidades sao refeitas junto.
+  const ident = reconstruirIdentidades()
+  return { agents: agents.length, inboxes: inboxes.length, ...ident }
 }
 
 /**

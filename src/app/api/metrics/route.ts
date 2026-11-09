@@ -5,9 +5,9 @@ import {
   serieDiaria, statusBanco, ultimasVendas, type Filters,
 } from '@/lib/metrics'
 import {
-  aRevisar, kpisPlanilha, listaEquipes, perfisPlanilha, porAtendentePlanilha,
-  porEquipePlanilha, porHotelPlanilha, serieDiariaPlanilha, statusPlanilha,
-  ultimasVendasPlanilha,
+  aRevisar, kpisPlanilha, lacunasAtendente, listaOrigens, perfisPlanilha,
+  porAtendentePlanilha, porHotelPlanilha, porOrigemPlanilha, serieDiariaPlanilha,
+  statusPlanilha, ultimasVendasPlanilha,
 } from '@/lib/metrics-sheet'
 
 export const runtime = 'nodejs'
@@ -40,10 +40,10 @@ export async function GET(req: NextRequest) {
         fonte,
         filtros: f,
         rotulos: {
-          titulo: 'Vendas por atendente',
+          titulo: 'Ranking de vendas',
           origem: 'planilha de vendas',
-          dimensao: 'Faturamento por equipe',
-          dimensaoSub: 'Time responsavel registrado na planilha.',
+          dimensao: 'Faturamento por origem do atendimento',
+          dimensaoSub: 'RelayOn e o time terceirizado; Rede dos Sonhos, a equipe propria.',
           secundaria: 'Faturamento por hotel',
           secundariaSub: 'Deduzido dos rotulos cas / cos / pas / pos / tes da conversa.',
           perfis: 'Perfil de estadia e pacotes',
@@ -52,13 +52,14 @@ export async function GET(req: NextRequest) {
         },
         kpis: kpisPlanilha(f),
         atendentes: porAtendentePlanilha(f),
-        canais: porEquipePlanilha(f),
+        canais: porOrigemPlanilha(f),
         hoteis: porHotelPlanilha(f),
         serie: serieDiariaPlanilha(f),
         motivos: perfisPlanilha(f),
         vendas: ultimasVendasPlanilha(f),
         revisar: aRevisar(),
-        opcoes: { atendentes: [], canais: listaEquipes() },
+        lacunas: lacunasAtendente(f),
+        opcoes: { atendentes: [], canais: listaOrigens() },
         banco: { total: status.total, ultima: null, periodo: [status.primeira, status.ultima] },
         geradoEm: Date.now(),
       })
@@ -68,10 +69,10 @@ export async function GET(req: NextRequest) {
       fonte,
       filtros: f,
       rotulos: {
-        titulo: 'Vendas por atendente',
-        origem: 'Chatwoot sincronizado',
+        titulo: 'Ranking de vendas',
+        origem: 'planilha + venda recem-marcada no Chatwoot',
         dimensao: 'Faturamento por canal',
-        dimensaoSub: 'Cada caixa de entrada do Chatwoot.',
+        dimensaoSub: 'Caixa de entrada do Chatwoot que originou a conversa.',
         secundaria: null,
         secundariaSub: null,
         perfis: 'Motivos de nao-venda',
@@ -86,6 +87,9 @@ export async function GET(req: NextRequest) {
       motivos: motivosNaoVenda(f),
       vendas: ultimasVendas(f),
       revisar: [],
+      // A lacuna de atendente na planilha afeta as duas abas: o faturamento
+      // vem da mesma planilha nos dois casos.
+      lacunas: lacunasAtendente(f),
       opcoes: { atendentes: listaAgentes(), canais: listaCanais() },
       banco: statusBanco(),
       geradoEm: Date.now(),

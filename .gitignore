@@ -8,3 +8,5 @@ config/usuarios.json
 .claude
 .env.producao
 *.db.gz
+.next-*
+tsconfig.tsbuildinfo

@@ -23,6 +23,7 @@ interface Resposta {
     leads: number; taxaConversao: number; reservas: number
     semAtendenteValor: number; semAtendenteVendas: number; vendasSemValor: number
     orcamentos: number; orcamentosValor: number
+    soChatwootVendas: number; soChatwootValor: number
   }
   atendentes: { id: number | null; nome: string; equipe?: string | null; daPlanilha?: boolean; saiu?: boolean; faturamento: number; vendas: number; conversas: number; ticketMedio: number; taxaConversao: number; participacao: number }[]
   canais: Dimensao[]
@@ -31,6 +32,8 @@ interface Resposta {
   motivos: { motivo: string; total: number }[]
   vendas: { id: number; contato: string | null; atendente: string | null; canal: string | null; valor: number; reserva: string | null; quando: number | string; status: string | null }[]
   revisar: { id: string; cliente: string | null; atendente: string | null; valor: number; data_venda: string | null; url: string | null }[]
+  /** Meses do periodo em que a planilha deixou a coluna Atendente vazia. */
+  lacunas: string[]
   opcoes: { atendentes: { id: number; name: string }[]; canais: { id: number; name: string }[] }
   banco: { total: number; ultima: number | null; periodo?: (string | null)[] }
   geradoEm: number
@@ -105,6 +108,13 @@ export default function Painel() {
   const planilha = dados?.fonte === 'planilha'
 
   const alertas: string[] = []
+  // Mes com a coluna Atendente vazia vem primeiro: enquanto isso nao for
+  // corrigido na planilha, o ranking daquele mes nao tem como existir.
+  if (dados?.lacunas.length) {
+    alertas.push(
+      `O ranking de atendente nao cobre o periodo todo. ${dados.lacunas.join('; ')}. Preencher a coluna Atendente na planilha resolve.`,
+    )
+  }
   if (k && k.semAtendenteVendas > 0) {
     alertas.push(
       planilha
@@ -118,6 +128,14 @@ export default function Painel() {
   if (k && k.orcamentos > 0 && !planilha) {
     alertas.push(
       `${num(k.orcamentos)} conversa(s) somando ${brl(k.orcamentosValor)} tem Valor Faturado preenchido sem o rotulo de venda - tratadas como orcamento e fora do faturamento.`,
+    )
+  }
+  // O pedaco "tempo real": venda ja marcada no Chatwoot que a planilha ainda
+  // nao registrou. Fica dito em voz alta porque a data dessa venda e a ultima
+  // atividade da conversa, nao uma data de venda de verdade.
+  if (k && k.soChatwootVendas > 0 && !planilha) {
+    alertas.push(
+      `${num(k.soChatwootVendas)} venda(s) somando ${brl(k.soChatwootValor)} estao marcadas no Chatwoot mas ainda nao entraram na planilha - datadas pela ultima atividade da conversa.`,
     )
   }
 
@@ -183,7 +201,7 @@ export default function Painel() {
         <span style={{ width: 1, height: 22, background: 'var(--ring)', margin: '0 4px' }} />
 
         <select className="ctl" value={recorte} onChange={(e) => setRecorte(e.target.value)}>
-          <option value="">{planilha ? 'Todas as equipes' : 'Todos os canais'}</option>
+          <option value="">{planilha ? 'Todas as origens' : 'Todos os canais'}</option>
           {dados?.opcoes.canais.map((c) => (
             <option key={c.id} value={planilha ? c.name : String(c.id)}>{c.name}</option>
           ))}
@@ -242,7 +260,10 @@ export default function Painel() {
           formatar={brl}
           itens={(dados?.atendentes ?? []).slice(0, 14).map((a) => ({
             chave: a.nome,
-            rotulo: a.saiu ? `${a.nome} (saiu)` : a.nome,
+            // O nome vai limpo: a marca de "sem usuario no Chatwoot" fica na
+            // dica e na tabela. Antes vinha "(saiu)" grudado no rotulo e, com
+            // os nomes partidos da planilha, acusava gente que nunca saiu.
+            rotulo: a.nome,
             valor: a.faturamento,
             detalhe: pct(a.participacao),
             dica: (
@@ -250,7 +271,7 @@ export default function Painel() {
                 <div><b>{a.nome}</b>{a.equipe && <span className="muted"> · {a.equipe}</span>}</div>
                 <div>{brl2(a.faturamento)} · {num(a.vendas)} vendas</div>
                 <div className="muted">ticket {brl(a.ticketMedio)}</div>
-                {a.saiu && <div className="muted">nao e mais usuario do Chatwoot</div>}
+                {a.saiu && <div className="muted">sem usuario no Chatwoot</div>}
                 {a.daPlanilha && <div className="muted">atribuicao vinda da planilha</div>}
               </>
             ),
@@ -262,7 +283,7 @@ export default function Painel() {
             <thead>
               <tr>
                 <th>Atendente</th>
-                {planilha && <th>Equipe</th>}
+                {planilha && <th>Origem</th>}
                 <th className="num">Faturamento</th>
                 <th className="num">Vendas</th>
                 <th className="num">Ticket medio</th>
@@ -277,10 +298,10 @@ export default function Painel() {
                     {a.nome}
                     {a.saiu && (
                       <span
-                        title="Nao consta mais na lista de atendentes do Chatwoot"
+                        title="Vendeu, mas nao tem usuario na lista de atendentes do Chatwoot: ou saiu da empresa, ou e uma conta que nunca existiu la (treinamento, por exemplo)."
                         style={{ color: 'var(--ink-muted)', fontSize: 11, marginLeft: 6 }}
                       >
-                        saiu
+                        fora do Chatwoot
                       </span>
                     )}
                   </td>

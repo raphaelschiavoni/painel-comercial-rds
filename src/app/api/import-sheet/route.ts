@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { publish } from '@/lib/bus'
 import { env } from '@/lib/env'
 import { importarPlanilha } from '@/lib/sheet'
+import { reconstruirIdentidades } from '@/lib/identidade'
 import { statusPlanilha } from '@/lib/metrics-sheet'
 
 export const runtime = 'nodejs'
@@ -19,8 +20,11 @@ export async function POST() {
   }
   try {
     const r = await importarPlanilha()
+    // A planilha traz grafias novas de nome a cada import; sem refazer as
+    // identidades, a pessoa reaparece partida no ranking.
+    const ident = reconstruirIdentidades()
     publish('planilha')
-    return NextResponse.json({ ok: true, ...r })
+    return NextResponse.json({ ok: true, ...r, identidades: ident })
   } catch (e) {
     return NextResponse.json({ erro: e instanceof Error ? e.message : String(e) }, { status: 500 })
   }

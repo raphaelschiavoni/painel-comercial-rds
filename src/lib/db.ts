@@ -70,6 +70,16 @@ function migrate(d: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS inboxes (
       id INTEGER PRIMARY KEY, name TEXT, channel_type TEXT
     );
+    -- Toda grafia de nome de atendente -> nome canonico. Ver identidade.ts.
+    -- A chave e o texto CRU da coluna de origem, para o JOIN ser igualdade
+    -- simples (o lower() do SQLite nao mexe em caractere acentuado).
+    CREATE TABLE IF NOT EXISTS identidades (
+      chave TEXT PRIMARY KEY,
+      nome  TEXT NOT NULL,
+      saiu  INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_ident_nome ON identidades(nome);
+
     CREATE TABLE IF NOT EXISTS meta (
       key TEXT PRIMARY KEY, value TEXT
     );
@@ -78,6 +88,130 @@ function migrate(d: DatabaseSync) {
       kind TEXT, started_at INTEGER, finished_at INTEGER,
       fetched INTEGER, error TEXT
     );
+  `)
+  criarVisoes(d)
+}
+
+/**
+ * As visoes sao recriadas a cada subida: sao definicao, nao dado, e assim uma
+ * mudanca de regra vale no deploy seguinte sem migracao.
+ */
+function criarVisoes(d: DatabaseSync) {
+  d.exec(`
+    DROP VIEW IF EXISTS vendas;
+    DROP VIEW IF EXISTS vendas_planilha;
+
+    -- ===================================================================
+    -- vendas: UMA LINHA POR VENDA.
+    --
+    -- Era aqui a falha que mais doia. A fonte Chatwoot somava
+    -- conversations.value, um valor por CONVERSA — mas 1.556 das 5.261
+    -- conversas da planilha tem mais de uma venda (o cliente reservou de
+    -- novo no mesmo atendimento), e o atributo do Chatwoot guarda so um
+    -- desses valores. Resultado: no acumulado o painel perdia R$ 6,5
+    -- milhoes (-33%), e na janela de 30 dias ele SOBRAVA 11,7%, porque
+    -- jogava o valor inteiro da conversa na data de uma unica venda.
+    --
+    -- A planilha tem o grao certo: uma linha por venda, com data e valor
+    -- proprios. Entao ela manda. O Chatwoot entra so com o que a planilha
+    -- ainda nao registrou — que e justamente a venda de hoje, o pedaco
+    -- "tempo real" do painel.
+    -- ===================================================================
+    CREATE VIEW vendas AS
+      SELECT s.conversation_id                              AS conversation_id,
+             s.valor                                        AS valor,
+             CAST(strftime('%s', s.data_venda) AS INTEGER)  AS quando,
+             s.data_venda                                   AS dia,
+             s.atendente                                    AS atendente_planilha,
+             s.equipe                                       AS equipe,
+             s.reserva                                      AS reserva,
+             s.cliente                                      AS cliente,
+             s.labels                                       AS labels,
+             'planilha'                                     AS fonte
+        FROM sheet_sales s
+       WHERE s.suspeita = 0 AND s.data_venda IS NOT NULL AND s.conversation_id IS NOT NULL
+      UNION ALL
+      SELECT c.id,
+             c.value,
+             c.last_activity_at,
+             date(c.last_activity_at, 'unixepoch'),
+             NULL, NULL, c.booking, c.contact_name, '[]',
+             'chatwoot'
+        FROM conversations c
+       WHERE c.has_label_venda = 1 AND c.value > 0
+         AND NOT EXISTS (
+               SELECT 1 FROM sheet_sales s2
+                WHERE s2.conversation_id = c.id
+                  AND s2.suspeita = 0 AND s2.data_venda IS NOT NULL);
+
+    -- ===================================================================
+    -- vendas_planilha: a venda com o atendente unificado e a ORIGEM.
+    --
+    -- A coluna Equipe trocou de significado em abril de 2026. Antes
+    -- guardava o setor ("central de reservas", "campo dos sonhos"); depois
+    -- passou a guardar quem atendeu: RelayOn (time terceirizado) ou Rede
+    -- dos Sonhos (equipe propria). Somar as duas taxonomias no mesmo
+    -- grafico nao diz nada, e foi o que o painel vinha fazendo.
+    --
+    -- Aqui so o rotulo novo conta como origem. Para a venda sem rotulo
+    -- vale, em ordem: a origem predominante do proprio atendente; depois,
+    -- se esse atendente nunca aparece sob a RelayOn, a casa (as vendas da
+    -- RelayOn chegam sempre rotuladas, entao a ausencia e informacao);
+    -- por fim, se a venda e anterior a primeira venda RelayOn, a casa de
+    -- novo, porque a terceirizada ainda nao existia.
+    --
+    -- O ATENDENTE tambem se completa aqui. A coluna Atendente da planilha
+    -- vem vazia em 1.779 das 5.494 vendas (32%), e nesses casos quem
+    -- atendeu a conversa esta no Chatwoot. Sem esse remendo, um terco do
+    -- faturamento cai no balde "Sem atendente" e nao entra no ranking de
+    -- ninguem — justamente a pergunta que o painel existe para responder.
+    -- ===================================================================
+    CREATE VIEW vendas_planilha AS
+      WITH marcada AS (
+        SELECT s.id, s.conversation_id, s.valor, s.data_venda, s.cliente, s.reserva,
+               s.labels, s.suspeita,
+               COALESCE(ip.nome, s.atendente, ic.nome, ag.name, c.assignee_name) AS atendente,
+               s.atendente IS NULL AND COALESCE(ic.nome, ag.name, c.assignee_name) IS NOT NULL
+                 AS atendente_do_chatwoot,
+               CASE
+                 WHEN s.equipe IS NULL                     THEN NULL
+                 WHEN lower(s.equipe) LIKE '%relay%'       THEN 'RelayOn'
+                 WHEN lower(s.equipe) LIKE '%rede dos s%'  THEN 'Rede dos Sonhos'
+                 ELSE NULL
+               END AS origem_rotulo
+          FROM sheet_sales s
+          LEFT JOIN identidades ip  ON ip.chave = s.atendente
+          LEFT JOIN conversations c ON c.id = s.conversation_id
+          LEFT JOIN agents ag       ON ag.id = c.assignee_id
+          LEFT JOIN identidades ic  ON ic.chave = COALESCE(ag.name, c.assignee_name)
+      ),
+      dominante AS (
+        SELECT atendente, origem_rotulo,
+               ROW_NUMBER() OVER (PARTITION BY atendente ORDER BY SUM(valor) DESC) AS rn
+          FROM marcada
+         WHERE origem_rotulo IS NOT NULL AND atendente IS NOT NULL
+         GROUP BY atendente, origem_rotulo
+      ),
+      por_atendente AS (
+        SELECT atendente,
+               MAX(CASE WHEN origem_rotulo = 'RelayOn' THEN 1 ELSE 0 END) AS tem_relay
+          FROM marcada WHERE atendente IS NOT NULL GROUP BY atendente
+      ),
+      inicio_relay AS (
+        SELECT MIN(data_venda) AS d FROM marcada WHERE origem_rotulo = 'RelayOn'
+      )
+      SELECT m.*,
+             COALESCE(
+               m.origem_rotulo,
+               d.origem_rotulo,
+               CASE WHEN p.tem_relay = 0 THEN 'Rede dos Sonhos' END,
+               CASE WHEN (SELECT d FROM inicio_relay) IS NULL
+                      OR m.data_venda < (SELECT d FROM inicio_relay)
+                    THEN 'Rede dos Sonhos' END
+             ) AS origem
+        FROM marcada m
+        LEFT JOIN dominante d    ON d.atendente = m.atendente AND d.rn = 1
+        LEFT JOIN por_atendente p ON p.atendente = m.atendente;
   `)
 }
 

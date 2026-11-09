@@ -1,9 +1,17 @@
 import { db } from './db'
-import { nomesAtivos, saiu, type AgentRow, type CanalRow, type Filters, type Kpis, type MotivoRow, type SerieRow, type VendaRow } from './metrics'
+import { mapaSaiu } from './identidade'
+import type { AgentRow, CanalRow, Filters, Kpis, MotivoRow, SerieRow, VendaRow } from './metrics'
 
 /**
  * Mesmas metricas do modulo `metrics`, porem lidas da planilha de vendas.
- * A grao aqui e a VENDA (uma linha da planilha), nao a conversa — por isso
+ *
+ * Tudo sai da visao `vendas_planilha`, nao da tabela crua: e ela que traz o
+ * nome do atendente ja unificado (a planilha escreve "Nicael" numa linha e
+ * "Nicael Ometto" na outra) e a ORIGEM resolvida — RelayOn ou Rede dos Sonhos
+ * — no lugar da coluna Equipe, que trocou de significado em abril de 2026.
+ * Ver os comentarios das visoes em db.ts.
+ *
+ * O grao aqui e a VENDA (uma linha da planilha), nao a conversa — por isso
  * "conversas" vira contagem de conversas distintas envolvidas.
  */
 
@@ -16,6 +24,8 @@ const HOTEIS: Record<string, string> = {
   tes: 'Terra dos Sonhos',
 }
 
+const SEM_ORIGEM = '(sem origem)'
+
 function iso(unixSeconds: number): string {
   return new Date(unixSeconds * 1000).toISOString().slice(0, 10)
 }
@@ -24,7 +34,7 @@ function where(f: Filters): { sql: string; params: (string | number)[] } {
   const parts = ['suspeita = 0', 'data_venda IS NOT NULL', 'data_venda >= ?', 'data_venda <= ?']
   const params: (string | number)[] = [iso(f.from), iso(f.to)]
   if (f.equipes?.length) {
-    parts.push(`COALESCE(equipe, '(sem equipe)') IN (${f.equipes.map(() => '?').join(',')})`)
+    parts.push(`COALESCE(origem, '${SEM_ORIGEM}') IN (${f.equipes.map(() => '?').join(',')})`)
     params.push(...f.equipes)
   }
   return { sql: parts.join(' AND '), params }
@@ -43,7 +53,7 @@ export function kpisPlanilha(f: Filters): Kpis {
             COUNT(DISTINCT CASE WHEN reserva IS NOT NULL AND reserva <> '' THEN reserva END) AS reservas,
             COALESCE(SUM(CASE WHEN atendente IS NULL THEN valor ELSE 0 END), 0) AS sem_atend_valor,
             SUM(CASE WHEN atendente IS NULL THEN 1 ELSE 0 END) AS sem_atend_vendas
-       FROM sheet_sales WHERE ${w.sql}`,
+       FROM vendas_planilha WHERE ${w.sql}`,
     w.params,
   )[0]
 
@@ -57,8 +67,6 @@ export function kpisPlanilha(f: Filters): Kpis {
     faturamento,
     vendas,
     ticketMedio: vendas ? faturamento / vendas : 0,
-    // Na planilha so entram conversas que fecharam, entao "conversao" nao e
-    // calculavel — devolvemos 0 e a interface esconde o cartao.
     conversas: r?.conversas ?? 0,
     // A planilha so registra quem fechou, entao nao ha denominador de leads.
     leads: 0,
@@ -70,6 +78,9 @@ export function kpisPlanilha(f: Filters): Kpis {
     // A planilha so lista vendas fechadas, entao nao existe orcamento aqui.
     orcamentos: 0,
     orcamentosValor: 0,
+    // Isto e exclusivo da fonte Chatwoot.
+    soChatwootVendas: 0,
+    soChatwootValor: 0,
   }
 }
 
@@ -80,29 +91,31 @@ export function porAtendentePlanilha(f: Filters): AgentRow[] {
             COALESCE(SUM(valor), 0) AS faturamento,
             COUNT(*) AS vendas,
             COUNT(DISTINCT conversation_id) AS conversas
-       FROM sheet_sales WHERE ${w.sql}
+       FROM vendas_planilha WHERE ${w.sql}
       GROUP BY atendente ORDER BY faturamento DESC`,
     w.params,
   )
-  // Equipe predominante de cada atendente — parte do time terceirizado, entao
-  // o nome sozinho nao diz de onde a venda veio.
-  const equipes = new Map<string, string>()
-  for (const e of all<{ nome: string | null; equipe: string | null }>(
-    `SELECT atendente AS nome, equipe, SUM(valor) AS v
-       FROM sheet_sales WHERE ${w.sql} AND atendente IS NOT NULL AND equipe IS NOT NULL
-      GROUP BY atendente, equipe ORDER BY v DESC`,
+
+  // Origem predominante de cada atendente no periodo. Parte da equipe e
+  // terceirizada, entao o nome sozinho nao diz de onde a venda veio.
+  const origens = new Map<string, string>()
+  for (const e of all<{ nome: string | null; origem: string | null }>(
+    `SELECT atendente AS nome, COALESCE(origem, '${SEM_ORIGEM}') AS origem
+       FROM vendas_planilha WHERE ${w.sql} AND atendente IS NOT NULL
+      GROUP BY atendente, COALESCE(origem, '${SEM_ORIGEM}')
+      ORDER BY SUM(valor) DESC`,
     w.params,
   )) {
-    if (e.nome && e.equipe && !equipes.has(e.nome)) equipes.set(e.nome, e.equipe)
+    if (e.nome && e.origem && !origens.has(e.nome)) origens.set(e.nome, e.origem)
   }
 
-  const ativos = nomesAtivos()
+  const sairam = mapaSaiu()
   const total = rows.reduce((s, r) => s + r.faturamento, 0)
   return rows.map((r, i) => ({
     id: r.nome ? i + 1 : null,
     nome: r.nome ?? 'Sem atendente',
-    equipe: r.nome ? (equipes.get(r.nome) ?? null) : null,
-    saiu: saiu(r.nome ?? '', ativos),
+    equipe: r.nome ? (origens.get(r.nome) ?? null) : null,
+    saiu: r.nome ? (sairam.get(r.nome) ?? false) : false,
     faturamento: r.faturamento,
     vendas: r.vendas,
     conversas: r.conversas,
@@ -112,20 +125,26 @@ export function porAtendentePlanilha(f: Filters): AgentRow[] {
   }))
 }
 
-export function porEquipePlanilha(f: Filters): CanalRow[] {
+/**
+ * Faturamento por ORIGEM do atendimento: RelayOn (time terceirizado) ou Rede
+ * dos Sonhos (equipe propria). Substitui o grafico por "equipe", que somava
+ * duas taxonomias incompativeis — nome de hotel ate abril de 2026, origem
+ * depois — e por isso nao dizia nada numa janela longa.
+ */
+export function porOrigemPlanilha(f: Filters): CanalRow[] {
   const w = where(f)
   const rows = all<{ nome: string | null; faturamento: number; vendas: number; conversas: number }>(
-    `SELECT equipe AS nome,
+    `SELECT origem AS nome,
             COALESCE(SUM(valor), 0) AS faturamento,
             COUNT(*) AS vendas,
             COUNT(DISTINCT conversation_id) AS conversas
-       FROM sheet_sales WHERE ${w.sql}
-      GROUP BY equipe ORDER BY faturamento DESC`,
+       FROM vendas_planilha WHERE ${w.sql}
+      GROUP BY origem ORDER BY faturamento DESC`,
     w.params,
   )
   return rows.map((r, i) => ({
     id: i,
-    nome: r.nome ?? 'Sem equipe',
+    nome: r.nome ?? SEM_ORIGEM,
     faturamento: r.faturamento,
     vendas: r.vendas,
     conversas: r.conversas,
@@ -137,7 +156,7 @@ export function porEquipePlanilha(f: Filters): CanalRow[] {
 export function porHotelPlanilha(f: Filters): CanalRow[] {
   const w = where(f)
   const rows = all<{ labels: string; valor: number }>(
-    `SELECT labels, valor FROM sheet_sales WHERE ${w.sql}`, w.params,
+    `SELECT labels, valor FROM vendas_planilha WHERE ${w.sql}`, w.params,
   )
   const acc = new Map<string, { v: number; n: number }>()
   for (const r of rows) {
@@ -165,7 +184,7 @@ export function serieDiariaPlanilha(f: Filters): SerieRow[] {
             COALESCE(SUM(valor), 0) AS faturamento,
             COUNT(*) AS vendas,
             COUNT(DISTINCT conversation_id) AS conversas
-       FROM sheet_sales WHERE ${w.sql}
+       FROM vendas_planilha WHERE ${w.sql}
       GROUP BY dia ORDER BY dia`,
     w.params,
   )
@@ -174,7 +193,7 @@ export function serieDiariaPlanilha(f: Filters): SerieRow[] {
 /** No lugar dos motivos de nao-venda, a planilha rende o mix de perfil de estadia. */
 export function perfisPlanilha(f: Filters): MotivoRow[] {
   const w = where(f)
-  const rows = all<{ labels: string }>(`SELECT labels FROM sheet_sales WHERE ${w.sql}`, w.params)
+  const rows = all<{ labels: string }>(`SELECT labels FROM vendas_planilha WHERE ${w.sql}`, w.params)
   const acc = new Map<string, number>()
   for (const r of rows) {
     let labels: string[] = []
@@ -194,12 +213,12 @@ export function ultimasVendasPlanilha(f: Filters, limit = 40): VendaRow[] {
     `SELECT COALESCE(conversation_id, 0) AS id,
             cliente AS contato,
             atendente,
-            equipe AS canal,
+            origem AS canal,
             valor,
             reserva,
             data_venda AS quando,
             'venda' AS status
-       FROM sheet_sales WHERE ${w.sql}
+       FROM vendas_planilha WHERE ${w.sql}
       ORDER BY data_venda DESC, valor DESC LIMIT ${Number(limit)}`,
     w.params,
   ) as unknown as VendaRow[]
@@ -208,15 +227,48 @@ export function ultimasVendasPlanilha(f: Filters, limit = 40): VendaRow[] {
 /** Linhas que ficaram de fora dos totais e precisam de conferencia manual. */
 export function aRevisar() {
   return all<{ id: string; cliente: string | null; atendente: string | null; valor: number; data_venda: string | null; url: string | null }>(
-    `SELECT id, cliente, atendente, valor, data_venda, url
-       FROM sheet_sales WHERE suspeita = 1 ORDER BY valor DESC LIMIT 20`, [],
+    `SELECT s.id, s.cliente, COALESCE(ip.nome, s.atendente) AS atendente, s.valor, s.data_venda, s.url
+       FROM sheet_sales s
+       LEFT JOIN identidades ip ON ip.chave = s.atendente
+      WHERE s.suspeita = 1 ORDER BY s.valor DESC LIMIT 20`, [],
   )
 }
 
-export function listaEquipes() {
+/**
+ * Meses em que a planilha praticamente nao preencheu a coluna Atendente.
+ *
+ * De janeiro a abril de 2026 a coluna ficou 99% vazia: R$ 5,8 milhoes sem dono.
+ * Empilhar isso em "Sem atendente" e deixar o ranking de pe passa a impressao
+ * de que os numeros de cada pessoa valem para o periodo todo — e nao valem.
+ * O painel avisa qual mes esta furado em vez de fingir que esta completo.
+ */
+export function lacunasAtendente(f: Filters): string[] {
+  const w = where(f)
+  const rows = all<{ mes: string; tot: number; sem: number; valor: number }>(
+    `SELECT substr(data_venda, 1, 7) AS mes,
+            COUNT(*) AS tot,
+            SUM(CASE WHEN atendente IS NULL THEN 1 ELSE 0 END) AS sem,
+            COALESCE(SUM(CASE WHEN atendente IS NULL THEN valor ELSE 0 END), 0) AS valor
+       FROM vendas_planilha WHERE ${w.sql}
+      GROUP BY mes HAVING sem * 2 > tot ORDER BY mes`,
+    w.params,
+  )
+  const MES = ['', 'jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez']
+  return rows.map((r) => {
+    const [ano, m] = r.mes.split('-')
+    const quanto = r.valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 })
+    return `${MES[Number(m)]}/${ano.slice(2)}: ${Math.round((r.sem / r.tot) * 100)}% das vendas sem atendente na planilha (${quanto})`
+  })
+}
+
+/** Opcoes do filtro de origem. */
+export function listaOrigens() {
   return all<{ id: number; name: string }>(
-    `SELECT ROW_NUMBER() OVER (ORDER BY equipe) AS id, COALESCE(equipe, '(sem equipe)') AS name
-       FROM sheet_sales WHERE equipe IS NOT NULL GROUP BY equipe ORDER BY equipe`, [],
+    `SELECT ROW_NUMBER() OVER (ORDER BY COALESCE(origem, '${SEM_ORIGEM}')) AS id,
+            COALESCE(origem, '${SEM_ORIGEM}') AS name
+       FROM vendas_planilha WHERE suspeita = 0
+      GROUP BY COALESCE(origem, '${SEM_ORIGEM}')
+      ORDER BY name`, [],
   )
 }
 

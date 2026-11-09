@@ -1,18 +1,8 @@
 import { db } from './db'
-import { norm } from './parse'
+import { mapaSaiu } from './identidade'
 
 /** Brasil nao tem mais horario de verao, entao o deslocamento e fixo. */
 const TZ = process.env.TZ_OFFSET ?? '-3 hours'
-
-/**
- * O que conta como venda no Chatwoot.
- *
- * `valor_faturado` sozinho NAO serve: ele e preenchido tambem em orcamento que
- * nao fechou (na conferencia, 741 conversas tinham valor sem estar na planilha
- * de vendas, contra 2 que estavam). O marcador real de venda fechada e o rotulo
- * `venda_lançada`; o valor entra como o quanto essa venda rendeu.
- */
-const VENDA = 'c.has_label_venda = 1 AND c.value > 0'
 
 /**
  * Nome do atendente.
@@ -22,41 +12,39 @@ const VENDA = 'c.has_label_venda = 1 AND c.value > 0'
  * Entao a planilha entra como segunda fonte de atribuicao, nunca sobrescrevendo
  * um responsavel que ja exista no Chatwoot.
  */
-const ATENDENTE = 'COALESCE(a.name, c.assignee_name, s.atendente)'
+const ATENDENTE_BRUTO = 'COALESCE(a.name, c.assignee_name, v.atendente_planilha)'
 
 /**
- * QUANDO a venda aconteceu.
- *
- * O Chatwoot nao tem campo de data de venda — so `last_activity_at`, que e a
- * ultima vez que alguem mexeu na conversa. Datar venda por isso joga negocio
- * antigo para dentro da janela recente sempre que o cliente volta a escrever:
- * na conferencia de 30 dias isso inflava o faturamento em R$ 1,1 milhao (60%),
- * e 1.683 vendas caiam em datas diferentes das duas fontes.
- *
- * A planilha tem a data certa. Usamos a dela quando a conversa esta la, e
- * caimos para a ultima atividade so no que ainda nao entrou na planilha — que
- * e justamente a venda recem-fechada, onde as duas datas coincidem.
+ * O nome bruto ainda nao serve para agrupar: a planilha escreve "Nicael" numa
+ * linha e "Nicael Ometto" na outra, e o Chatwoot tem a terceira grafia. A
+ * tabela `identidades` traduz toda grafia conhecida para um nome so — e e ela
+ * que faz o ranking ter uma linha por pessoa. Ver identidade.ts.
  */
-const DATA_VENDA = "COALESCE(CAST(strftime('%s', s.data_venda) AS INTEGER), c.last_activity_at)"
+const ATENDENTE = `COALESCE(idp.nome, ${ATENDENTE_BRUTO})`
 
 /**
- * Toda consulta parte daqui: conversa + agente + caixa + planilha.
+ * O lado das VENDAS parte da visao `vendas`: uma linha por venda, nao por
+ * conversa. Ver o comentario da visao em db.ts — e a correcao da falha que
+ * perdia R$ 6,5 milhoes no acumulado e sobrava 11,7% nos 30 dias.
  *
- * A planilha entra agregada de proposito. Uma conversa pode ter mais de uma
- * venda registrada (o cliente reservou duas vezes na mesma conversa), e um
- * JOIN direto duplicaria a linha da conversa — inflando o faturamento. A
- * subconsulta devolve no maximo uma linha por conversa: a maior venda dela.
+ * O JOIN com `conversations` e LEFT de proposito: 673 vendas da planilha
+ * apontam para conversas que nao estao no banco local (o historico do Chatwoot
+ * so vai ate onde a sincronizacao alcancou). Com JOIN comum essas vendas
+ * desapareceriam do faturamento.
  */
+const BASE_VENDA = `
+  FROM vendas v
+  LEFT JOIN conversations c ON c.id = v.conversation_id
+  LEFT JOIN agents a ON a.id = c.assignee_id
+  LEFT JOIN inboxes i ON i.id = c.inbox_id
+  LEFT JOIN identidades idp ON idp.chave = ${ATENDENTE_BRUTO}
+`
+
+/** O lado dos LEADS continua na conversa, que e o grao certo para demanda. */
 const BASE = `
   FROM conversations c
   LEFT JOIN agents a ON a.id = c.assignee_id
   LEFT JOIN inboxes i ON i.id = c.inbox_id
-  LEFT JOIN (
-    SELECT conversation_id, atendente, data_venda, MAX(valor) AS maior
-      FROM sheet_sales
-     WHERE conversation_id IS NOT NULL AND suspeita = 0
-     GROUP BY conversation_id
-  ) s ON s.conversation_id = c.id
 `
 
 /**
@@ -102,10 +90,27 @@ function recorte(f: Filters): { sql: string; params: (number | string)[] } {
   return { sql: parts.length ? ` AND ${parts.join(' AND ')}` : '', params }
 }
 
+/**
+ * Comeco do dia, em UTC, do instante dado.
+ *
+ * A planilha grava DATA, nao instante: a venda de hoje vale 00:00. Como o
+ * recorte de periodo chega como instante ("agora menos 30 dias", meio da
+ * tarde), comparar direto deixava a venda do primeiro dia da janela de fora na
+ * aba Chatwoot e dentro na aba Planilha — as duas abas discordavam em ~20
+ * vendas sem motivo nenhum. Alinhar ao dia faz as duas falarem do mesmo
+ * periodo.
+ */
+function diaUTC(unix: number): number {
+  return Math.floor(Date.parse(`${new Date(unix * 1000).toISOString().slice(0, 10)}T00:00:00Z`) / 1000)
+}
+
 /** Janela das VENDAS: pela data em que a venda aconteceu. */
 function janelaVenda(f: Filters) {
   const r = recorte(f)
-  return { sql: `${DATA_VENDA} BETWEEN ? AND ?${r.sql}`, params: [f.from, f.to, ...r.params] }
+  return {
+    sql: `v.quando BETWEEN ? AND ?${r.sql}`,
+    params: [diaUTC(f.from), diaUTC(f.to) + 86399, ...r.params],
+  }
 }
 
 /** Janela dos LEADS: pela data em que a conversa foi aberta. */
@@ -133,6 +138,9 @@ export interface Kpis {
   /** Conversas com valor preenchido mas sem o rotulo de venda: orcamento. */
   orcamentos: number
   orcamentosValor: number
+  /** Venda ja marcada no Chatwoot que a planilha ainda nao registrou. */
+  soChatwootVendas: number
+  soChatwootValor: number
 }
 
 export function kpis(f: Filters): Kpis {
@@ -140,13 +148,16 @@ export function kpis(f: Filters): Kpis {
   const v = all<{
     faturamento: number; vendas: number; reservas: number
     sem_atend_valor: number; sem_atend_vendas: number
+    so_cw_vendas: number; so_cw_valor: number
   }>(
-    `SELECT COALESCE(SUM(c.value), 0)                                          AS faturamento,
+    `SELECT COALESCE(SUM(v.valor), 0)                                          AS faturamento,
             COUNT(*)                                                           AS vendas,
-            COUNT(DISTINCT CASE WHEN c.booking IS NOT NULL THEN c.booking END)  AS reservas,
-            COALESCE(SUM(CASE WHEN ${ATENDENTE} IS NULL THEN c.value ELSE 0 END), 0) AS sem_atend_valor,
-            SUM(CASE WHEN ${ATENDENTE} IS NULL THEN 1 ELSE 0 END)              AS sem_atend_vendas
-     ${BASE} WHERE ${VENDA} AND ${wv.sql}`,
+            COUNT(DISTINCT CASE WHEN v.reserva IS NOT NULL AND v.reserva <> '' THEN v.reserva END) AS reservas,
+            COALESCE(SUM(CASE WHEN ${ATENDENTE} IS NULL THEN v.valor ELSE 0 END), 0) AS sem_atend_valor,
+            SUM(CASE WHEN ${ATENDENTE} IS NULL THEN 1 ELSE 0 END)              AS sem_atend_vendas,
+            SUM(CASE WHEN v.fonte = 'chatwoot' THEN 1 ELSE 0 END)              AS so_cw_vendas,
+            COALESCE(SUM(CASE WHEN v.fonte = 'chatwoot' THEN v.valor ELSE 0 END), 0) AS so_cw_valor
+     ${BASE_VENDA} WHERE ${wv.sql}`,
     wv.params,
   )[0]
 
@@ -179,6 +190,8 @@ export function kpis(f: Filters): Kpis {
     vendasSemValor: l?.sem_valor ?? 0,
     orcamentos: l?.orcamentos ?? 0,
     orcamentosValor: l?.orcamentos_valor ?? 0,
+    soChatwootVendas: v?.so_cw_vendas ?? 0,
+    soChatwootValor: v?.so_cw_valor ?? 0,
   }
 }
 
@@ -201,27 +214,28 @@ export interface AgentRow {
 
 export function porAtendente(f: Filters): AgentRow[] {
   const w = janelaVenda(f)
-  const rows = all<{ nome: string | null; id: number | null; faturamento: number; vendas: number; so_planilha: number }>(
+  const rows = all<{ nome: string | null; id: number | null; faturamento: number; vendas: number; conversas: number; so_planilha: number }>(
     `SELECT ${ATENDENTE} AS nome,
             MAX(c.assignee_id) AS id,
-            COALESCE(SUM(c.value), 0) AS faturamento,
+            COALESCE(SUM(v.valor), 0) AS faturamento,
             COUNT(*) AS vendas,
+            COUNT(DISTINCT v.conversation_id) AS conversas,
             MIN(CASE WHEN c.assignee_id IS NULL THEN 1 ELSE 0 END) AS so_planilha
-     ${BASE} WHERE ${VENDA} AND ${w.sql}
+     ${BASE_VENDA} WHERE ${w.sql}
       GROUP BY ${ATENDENTE}
       ORDER BY faturamento DESC`,
     w.params,
   )
-  const ativos = nomesAtivos()
+  const sairam = mapaSaiu()
   const total = rows.reduce((s, r) => s + r.faturamento, 0)
   return rows.map((r) => ({
     id: r.id,
     nome: r.nome ?? 'Sem atendente',
     daPlanilha: r.nome ? r.so_planilha === 1 : false,
-    saiu: saiu(r.nome ?? '', ativos),
+    saiu: r.nome ? (sairam.get(r.nome) ?? false) : false,
     faturamento: r.faturamento,
     vendas: r.vendas,
-    conversas: r.vendas,
+    conversas: r.conversas,
     ticketMedio: r.vendas ? r.faturamento / r.vendas : 0,
     taxaConversao: 0,
     participacao: total ? r.faturamento / total : 0,
@@ -239,22 +253,26 @@ export interface CanalRow {
 
 export function porCanal(f: Filters): CanalRow[] {
   const w = janelaVenda(f)
-  const rows = all<{ id: number | null; nome: string | null; faturamento: number; vendas: number }>(
+  const rows = all<{ id: number | null; nome: string | null; faturamento: number; vendas: number; conversas: number }>(
     `SELECT c.inbox_id AS id,
             i.name AS nome,
-            COALESCE(SUM(c.value), 0) AS faturamento,
-            COUNT(*) AS vendas
-     ${BASE} WHERE ${VENDA} AND ${w.sql}
+            COALESCE(SUM(v.valor), 0) AS faturamento,
+            COUNT(*) AS vendas,
+            COUNT(DISTINCT v.conversation_id) AS conversas
+     ${BASE_VENDA} WHERE ${w.sql}
       GROUP BY c.inbox_id
       ORDER BY faturamento DESC`,
     w.params,
   )
   return rows.map((r) => ({
     id: r.id,
-    nome: r.nome ?? `Canal ${r.id ?? '?'}`,
+    // Venda cuja conversa nao esta no banco: o canal e desconhecido, e dizer
+    // "Canal 0" seria inventar. O historico do Chatwoot so vai ate onde a
+    // sincronizacao alcancou; a planilha vai mais longe.
+    nome: r.nome ?? (r.id === null ? 'Fora do historico sincronizado' : `Canal ${r.id}`),
     faturamento: r.faturamento,
     vendas: r.vendas,
-    conversas: r.vendas,
+    conversas: r.conversas,
     ticketMedio: r.vendas ? r.faturamento / r.vendas : 0,
   }))
 }
@@ -264,11 +282,14 @@ export interface SerieRow { dia: string; faturamento: number; vendas: number; co
 export function serieDiaria(f: Filters): SerieRow[] {
   const w = janelaVenda(f)
   return all<SerieRow>(
-    `SELECT date(${DATA_VENDA}, 'unixepoch', '${TZ}') AS dia,
-            COALESCE(SUM(c.value), 0) AS faturamento,
+    // A venda da planilha ja vem com o dia pronto (a planilha grava data, nao
+    // instante); a do Chatwoot vem de um timestamp e precisa do fuso.
+    `SELECT CASE WHEN v.fonte = 'planilha' THEN v.dia
+                 ELSE date(v.quando, 'unixepoch', '${TZ}') END AS dia,
+            COALESCE(SUM(v.valor), 0) AS faturamento,
             COUNT(*) AS vendas,
-            COUNT(DISTINCT c.id) AS conversas
-     ${BASE} WHERE ${VENDA} AND ${w.sql}
+            COUNT(DISTINCT v.conversation_id) AS conversas
+     ${BASE_VENDA} WHERE ${w.sql}
       GROUP BY dia ORDER BY dia`,
     w.params,
   )
@@ -294,16 +315,16 @@ export interface VendaRow {
 export function ultimasVendas(f: Filters, limit = 30): VendaRow[] {
   const w = janelaVenda(f)
   return all<VendaRow>(
-    `SELECT c.id,
-            c.contact_name AS contato,
+    `SELECT v.conversation_id AS id,
+            COALESCE(c.contact_name, v.cliente) AS contato,
             ${ATENDENTE} AS atendente,
             i.name AS canal,
-            c.value AS valor,
-            c.booking AS reserva,
-            ${DATA_VENDA} AS quando,
-            c.status
-     ${BASE} WHERE ${VENDA} AND ${w.sql}
-      ORDER BY quando DESC, c.value DESC LIMIT ${Number(limit)}`,
+            v.valor,
+            v.reserva,
+            v.quando,
+            CASE WHEN v.fonte = 'chatwoot' THEN 'so no Chatwoot' ELSE c.status END AS status
+     ${BASE_VENDA} WHERE ${w.sql}
+      ORDER BY v.quando DESC, v.valor DESC LIMIT ${Number(limit)}`,
     w.params,
   )
 }
@@ -314,33 +335,6 @@ export function listaAgentes() {
 
 export function listaCanais() {
   return all<{ id: number; name: string }>('SELECT id, name FROM inboxes ORDER BY name', [])
-}
-
-/** Compara nomes ignorando acento, caixa e espaco sobrando. */
-function chaveNome(s: string): string {
-  return norm(s).replace(/\s+/g, ' ')
-}
-
-/**
- * Quem ainda e usuario do Chatwoot hoje.
- *
- * Gente que saiu da empresa continua no historico de vendas — e deve mesmo
- * continuar —, mas comparar quem vendeu mais sem saber quem ainda esta na casa
- * leva a conclusao errada. O painel marca os que sairam em vez de esconde-los.
- *
- * Enquanto a tabela de agentes estiver vazia (sem token do Chatwoot), ninguem e
- * marcado como ex-atendente: sem a lista, a ausencia nao prova nada.
- */
-export function nomesAtivos(): Set<string> | null {
-  const rows = all<{ name: string | null }>('SELECT name FROM agents', [])
-  if (!rows.length) return null
-  return new Set(rows.map((r) => chaveNome(r.name ?? '')).filter(Boolean))
-}
-
-/** true quando o nome nao consta mais na lista de atendentes do Chatwoot. */
-export function saiu(nome: string, ativos: Set<string> | null): boolean {
-  if (!ativos || !nome || nome === 'Sem atendente') return false
-  return !ativos.has(chaveNome(nome))
 }
 
 export function statusBanco() {
