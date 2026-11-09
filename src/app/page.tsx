@@ -41,8 +41,41 @@ interface Resposta {
 }
 
 const PERIODOS = [
-  { d: 7, r: '7 dias' }, { d: 30, r: '30 dias' }, { d: 90, r: '90 dias' },
-  { d: 180, r: '6 meses' }, { d: 365, r: '12 meses' },
+  { d: 7, r: '7 dias' }, { d: 15, r: '15 dias' }, { d: 30, r: '30 dias' },
+  { d: 90, r: '90 dias' }, { d: 180, r: '6 meses' }, { d: 365, r: '12 meses' },
+]
+
+/** aaaa-mm-dd no fuso de quem olha — toISOString() usa UTC e vira o dia errado
+ *  de madrugada no Brasil. */
+function iso(d: Date): string {
+  const z = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`
+}
+
+/** Recortes que a diretoria pede de cor: o mes fechado e o mes corrente. */
+const ATALHOS: { r: string; calc: () => [string, string] }[] = [
+  {
+    r: 'Este mes',
+    calc: () => {
+      const h = new Date()
+      return [iso(new Date(h.getFullYear(), h.getMonth(), 1)), iso(h)]
+    },
+  },
+  {
+    r: 'Mes passado',
+    calc: () => {
+      const h = new Date()
+      // Dia 0 do mes atual e o ultimo dia do mes anterior.
+      return [iso(new Date(h.getFullYear(), h.getMonth() - 1, 1)), iso(new Date(h.getFullYear(), h.getMonth(), 0))]
+    },
+  },
+  {
+    r: 'Este ano',
+    calc: () => {
+      const h = new Date()
+      return [iso(new Date(h.getFullYear(), 0, 1)), iso(h)]
+    },
+  },
 ]
 
 // Trocar em NEXT_PUBLIC_PAINEL_TITULO no .env — nao precisa mexer no codigo.
@@ -55,38 +88,79 @@ const POLL_SEG = Math.max(30, Number(process.env.NEXT_PUBLIC_POLL_SEGUNDOS) || 3
 export default function Painel() {
   const [fonte, setFonte] = useState<Fonte>('planilha')
   const [dias, setDias] = useState(90)
+  const [calendario, setCalendario] = useState(false)
+  const [de, setDe] = useState('')
+  const [ate, setAte] = useState('')
   const [recorte, setRecorte] = useState('')
   const [dados, setDados] = useState<Resposta | null>(null)
   const [erro, setErro] = useState<string | null>(null)
   const [aoVivo, setAoVivo] = useState(false)
   const [atualizando, setAtualizando] = useState(false)
-  const emVoo = useRef(false)
+  /** Numero da consulta mais recente: resposta atrasada de consulta antiga e
+   *  descartada em vez de sobrescrever a tela. */
+  const emVoo = useRef(0)
+
+  const hoje = useMemo(() => iso(new Date()), [])
+
+  // So vale como intervalo quando as duas pontas existem. Invertido, a gente
+  // troca em vez de nao mostrar nada.
+  const intervalo = useMemo(() => {
+    if (!calendario || !de || !ate) return null
+    return de <= ate ? { de, ate } : { de: ate, ate: de }
+  }, [calendario, de, ate])
 
   const query = useMemo(() => {
-    const p = new URLSearchParams({ dias: String(dias), fonte })
+    const p = new URLSearchParams({ fonte })
+    if (intervalo) {
+      // O painel conta a venda pelo dia inteiro, de 00:00 a 23:59 em UTC — o
+      // mesmo corte que janelaVenda() usa no servidor.
+      p.set('de', String(Math.floor(Date.parse(`${intervalo.de}T00:00:00Z`) / 1000)))
+      p.set('ate', String(Math.floor(Date.parse(`${intervalo.ate}T23:59:59Z`) / 1000)))
+    } else {
+      p.set('dias', String(dias))
+    }
     if (recorte) p.set(fonte === 'planilha' ? 'equipes' : 'canais', recorte)
     return p.toString()
-  }, [dias, recorte, fonte])
+  }, [dias, intervalo, recorte, fonte])
 
+  // Abrir o calendario ja com a janela que estava selecionada: evita a tela
+  // piscar vazia enquanto ele escolhe a primeira data.
+  function alternarCalendario() {
+    if (!calendario && (!de || !ate)) {
+      setDe(iso(new Date(Date.now() - dias * 86400000)))
+      setAte(hoje)
+    }
+    setCalendario(!calendario)
+  }
+
+  // Antes isso tinha uma trava "ja tem consulta no ar, desiste". Com o
+  // calendario a troca de periodo e rapida demais: a consulta nova caia fora e
+  // a tela ficava mostrando o recorte velho ate o poll de 5 min. Agora toda
+  // consulta sai, e so a mais recente escreve na tela.
   const buscar = useCallback(async () => {
-    if (emVoo.current) return
-    emVoo.current = true
+    const meu = ++emVoo.current
     setAtualizando(true)
     try {
       const r = await fetch(`/api/metrics?${query}`, { cache: 'no-store' })
       const j: Resposta = await r.json()
+      if (meu !== emVoo.current) return
       if (j.erro) { setErro(j.erro); return }
       setErro(null)
       setDados(j)
     } catch (e) {
+      if (meu !== emVoo.current) return
       setErro(e instanceof Error ? e.message : String(e))
     } finally {
-      emVoo.current = false
-      setAtualizando(false)
+      if (meu === emVoo.current) setAtualizando(false)
     }
   }, [query])
 
-  useEffect(() => { void buscar() }, [buscar])
+  // A espera curta junta as tres mudancas que um campo de data dispara
+  // enquanto a pessoa escolhe dia, mes e ano.
+  useEffect(() => {
+    const t = setTimeout(() => void buscar(), 150)
+    return () => clearTimeout(t)
+  }, [buscar])
 
   // O SSE avisa na hora que uma sincronizacao trouxe dado novo; o intervalo e
   // so rede de seguranca. Nenhum dos dois fala com o Chatwoot — ambos leem o
@@ -195,8 +269,24 @@ export default function Painel() {
         <span style={{ width: 1, height: 22, background: 'var(--ring)', margin: '0 4px' }} />
 
         {PERIODOS.map((p) => (
-          <button key={p.d} className="chip" data-on={dias === p.d} onClick={() => setDias(p.d)}>{p.r}</button>
+          <button
+            key={p.d}
+            className="chip"
+            data-on={!intervalo && dias === p.d}
+            onClick={() => { setCalendario(false); setDias(p.d) }}
+          >
+            {p.r}
+          </button>
         ))}
+
+        <button
+          className="chip"
+          data-on={!!intervalo}
+          onClick={alternarCalendario}
+          title="Escolher as datas de inicio e fim no calendario"
+        >
+          Escolher datas
+        </button>
 
         <span style={{ width: 1, height: 22, background: 'var(--ring)', margin: '0 4px' }} />
 
@@ -209,6 +299,39 @@ export default function Painel() {
 
         <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>por {r?.dataCampo}</span>
       </section>
+
+      {calendario && (
+        <section
+          style={{
+            display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 18,
+            padding: '12px 14px', border: '1px solid var(--ring)', borderRadius: 12, background: 'var(--surface)',
+          }}
+        >
+          <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>De</span>
+          <input className="ctl" type="date" max={hoje} value={de} onChange={(e) => setDe(e.target.value)} />
+          <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>ate</span>
+          <input className="ctl" type="date" max={hoje} value={ate} onChange={(e) => setAte(e.target.value)} />
+
+          <span style={{ width: 1, height: 22, background: 'var(--ring)', margin: '0 4px' }} />
+
+          {ATALHOS.map((a) => (
+            <button
+              key={a.r}
+              className="chip"
+              style={{ padding: '4px 11px', fontSize: 12 }}
+              onClick={() => { const [i, f] = a.calc(); setDe(i); setAte(f) }}
+            >
+              {a.r}
+            </button>
+          ))}
+
+          <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--ink-muted)' }}>
+            {intervalo
+              ? `${diasNoIntervalo(intervalo)} dia(s) no recorte`
+              : 'escolha as duas datas'}
+          </span>
+        </section>
+      )}
 
       {alertas.length > 0 && (
         <section style={{ display: 'grid', gap: 8, marginBottom: 18 }}>
@@ -406,6 +529,11 @@ export default function Painel() {
       )}
     </main>
   )
+}
+
+function diasNoIntervalo(i: { de: string; ate: string }): number {
+  const ms = Date.parse(`${i.ate}T00:00:00Z`) - Date.parse(`${i.de}T00:00:00Z`)
+  return Math.round(ms / 86400000) + 1
 }
 
 function dimItens(lista: Dimensao[] | undefined) {
