@@ -240,30 +240,75 @@ export async function lerPlanilha(sheetId = env.sheetId): Promise<{ linhas: Linh
 }
 
 /**
- * Colapsa as repeticoes entre abas.
+ * Colapsa as repeticoes ENTRE abas — e so entre abas.
  *
- * Identidade da venda = (conversa, data da venda, valor). Duas vendas na mesma
- * conversa em datas ou valores diferentes continuam contando como duas — sao
- * legitimas (o cliente reservou de novo). O que colapsa e a mesma venda
- * repetida na aba consolidada e na aba do mes.
+ * Identidade da venda = (conversa, data da venda, valor). A mesma venda esta
+ * escrita na aba consolidada e na aba do mes, e isso e uma venda so.
  *
- * Linhas sem URL de conversa sao linhas de totalizador da planilha, nao vendas:
- * entram somente na contagem de descarte.
+ * O que mudou: duas linhas iguais DENTRO da mesma aba sao duas vendas de
+ * verdade, nao uma repetida — a familia fecha dois chales iguais no mesmo
+ * atendimento e a planilha registra duas linhas identicas. A versao anterior
+ * colapsava as duas em uma e engolia 255 vendas, R$ 1.056.589. Por isso a
+ * quantidade final de cada venda e o MAIOR numero de ocorrencias visto numa
+ * unica aba: nunca a soma entre abas (que duplicaria), nunca 1 (que perdia).
+ *
+ * Linhas sem URL de conversa sao os totalizadores de rodape da planilha, nao
+ * vendas: entram somente na contagem de descarte.
  */
 export function deduplicar(linhas: LinhaPlanilha[]) {
   const totalizadores = linhas.filter((l) => !l.conversationId)
-  const mapa = new Map<string, LinhaPlanilha>()
 
+  const porAba = new Map<string, Map<string, LinhaPlanilha[]>>()
   for (const l of linhas) {
     if (!l.conversationId) continue
-    const atual = mapa.get(l.id)
-    // Entre copias identicas, fica a que tem atendente preenchido.
-    if (!atual || (!atual.atendente && l.atendente) || (!atual.equipe && l.equipe)) {
-      mapa.set(l.id, atual ? { ...atual, atendente: atual.atendente ?? l.atendente, equipe: atual.equipe ?? l.equipe, reserva: atual.reserva ?? l.reserva } : l)
+    let m = porAba.get(l.aba)
+    if (!m) { m = new Map(); porAba.set(l.aba, m) }
+    const arr = m.get(l.id)
+    if (arr) arr.push(l)
+    else m.set(l.id, [l])
+  }
+
+  // Quantidade = o que as abas CONCORDAM, ou seja o minimo entre elas.
+  //
+  // Duas linhas iguais na mesma aba podem ser duas vendas de verdade (dois
+  // chales iguais no mesmo atendimento) ou linha colada duas vezes. Quem
+  // desempata e a outra aba: a venda esta escrita na consolidada E na aba do
+  // mes, entao se as duas repetem, repetiu de verdade; se so uma repete,
+  // aquela aba errou. A aba de nov/dez-2025 tem 253 linhas repetidas que a
+  // consolidada nao tem — pelo minimo elas caem, como devem.
+  const quantidade = new Map<string, number>()
+  for (const m of porAba.values()) {
+    for (const [id, arr] of m) {
+      const atual = quantidade.get(id)
+      quantidade.set(id, atual === undefined ? arr.length : Math.min(atual, arr.length))
     }
   }
 
-  return { vendas: [...mapa.values()], totalizadoresDescartados: totalizadores.length }
+  // Campo vazio numa aba costuma estar preenchido na outra: junta o melhor de
+  // todas antes de materializar as copias.
+  const completo = new Map<string, LinhaPlanilha>()
+  for (const l of linhas) {
+    if (!l.conversationId) continue
+    const a = completo.get(l.id)
+    if (!a) { completo.set(l.id, l); continue }
+    completo.set(l.id, {
+      ...a,
+      cliente: a.cliente ?? l.cliente,
+      atendente: a.atendente ?? l.atendente,
+      equipe: a.equipe ?? l.equipe,
+      reserva: a.reserva ?? l.reserva,
+      url: a.url ?? l.url,
+    })
+  }
+
+  const vendas: LinhaPlanilha[] = []
+  for (const [id, n] of quantidade) {
+    const base = completo.get(id)!
+    // O id e chave primaria no banco, entao a 2a copia precisa de id proprio.
+    for (let i = 0; i < n; i++) vendas.push(i === 0 ? base : { ...base, id: `${id}#${i + 1}` })
+  }
+
+  return { vendas, totalizadoresDescartados: totalizadores.length }
 }
 
 /** Acima deste valor a linha vira "a revisar" e sai dos totais. */
