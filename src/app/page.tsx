@@ -198,6 +198,18 @@ export default function Painel() {
     window.location.href = '/login'
   }
 
+  // O tema vivo e o que o script do layout ja escreveu no <html>; aqui so
+  // espelhamos para o botao saber qual icone mostrar.
+  const [escuro, setEscuro] = useState(false)
+  useEffect(() => { setEscuro(document.documentElement.dataset.theme === 'dark') }, [])
+
+  function trocarTema() {
+    const novo = !escuro
+    document.documentElement.dataset.theme = novo ? 'dark' : 'light'
+    try { localStorage.setItem('painel-tema', novo ? 'escuro' : 'claro') } catch { /* navegador sem storage: vale so esta sessao */ }
+    setEscuro(novo)
+  }
+
   const k = dados?.kpis
   const r = dados?.rotulos
   const planilha = dados?.fonte === 'planilha'
@@ -292,7 +304,10 @@ export default function Painel() {
         <a href="#ranking" title="Ranking de atendentes"><Icone nome="trofeu" tamanho={19} /></a>
         <a href="#vendas" title="Ultimas vendas"><Icone nome="lista" tamanho={19} /></a>
         {!!dados?.revisar.length && <a href="#revisar" title="A revisar"><Icone nome="banco" tamanho={19} /></a>}
-        <button className="empurra" onClick={sair} title="Sair"><Icone nome="sair" tamanho={19} /></button>
+        <button className="empurra" onClick={trocarTema} title={escuro ? 'Usar tema claro' : 'Usar tema escuro'}>
+          <Icone nome={escuro ? 'sol' : 'lua'} tamanho={19} />
+        </button>
+        <button onClick={sair} title="Sair"><Icone nome="sair" tamanho={19} /></button>
       </nav>
 
       <div style={{ minWidth: 0 }}>
@@ -309,6 +324,9 @@ export default function Painel() {
             {dados ? `${num(dados.banco.total)} ${planilha ? 'vendas na base' : 'conversas na base'}` : ''}
             {dados?.banco.periodo?.[0] && ` · ${dados.banco.periodo[0]} a ${dados.banco.periodo[1]}`}
           </span>
+          <button className="chip so-mobile" style={{ padding: '4px 9px', fontSize: 12 }} onClick={trocarTema} aria-label={escuro ? 'Usar tema claro' : 'Usar tema escuro'}>
+            <Icone nome={escuro ? 'sol' : 'lua'} tamanho={14} />
+          </button>
           <button className="chip so-mobile" style={{ padding: '4px 11px', fontSize: 12 }} onClick={sair}>Sair</button>
         </header>
 

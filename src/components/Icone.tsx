@@ -9,6 +9,7 @@ export type NomeIcone =
   | 'dinheiro' | 'carrinho' | 'etiqueta' | 'calendario' | 'conversa'
   | 'gente' | 'grafico' | 'alerta' | 'porcento'
   | 'casa' | 'trofeu' | 'lista' | 'banco' | 'funil' | 'recarregar' | 'sair'
+  | 'sol' | 'lua'
 
 const TRACOS: Record<NomeIcone, string> = {
   dinheiro:   'M12 3v18 M16.5 7.5c0-1.7-2-2.8-4.5-2.8s-4.5 1-4.5 2.8c0 4 9 1.8 9 5.8 0 1.9-2 2.9-4.5 2.9s-4.5-1-4.5-2.9',
@@ -27,6 +28,8 @@ const TRACOS: Record<NomeIcone, string> = {
   funil:      'M3.5 5h17l-6.5 7.8V20l-4-2.2v-5z',
   recarregar: 'M20.5 12a8.5 8.5 0 1 1-2.6-6.1 M20.5 4v5h-5',
   sair:       'M15.5 7.5V5.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2v-2 M10.5 12h10 M17.5 8.5l3 3.5-3 3.5',
+  sol:        'M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8 M12 2.5v2 M12 19.5v2 M2.5 12h2 M19.5 12h2 M5.3 5.3l1.4 1.4 M17.3 17.3l1.4 1.4 M18.7 5.3l-1.4 1.4 M6.7 17.3l-1.4 1.4',
+  lua:        'M20 13.4A8.2 8.2 0 0 1 10.6 4a8.2 8.2 0 1 0 9.4 9.4z',
 }
 
 export function Icone({ nome, tamanho = 24, traco = 1.7 }: { nome: NomeIcone; tamanho?: number; traco?: number }) {
