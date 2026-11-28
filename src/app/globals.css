@@ -110,16 +110,19 @@ body {
 
 .corpo { padding: 20px 24px 64px; max-width: 1480px; }
 
-/* Sair vive na trilha. Quando a trilha some no celular, o botao reaparece
-   na barra de cima — nunca os dois ao mesmo tempo. */
-.so-mobile { display: none; }
+/* Sair e o tema vivem na trilha. Quando a trilha some no celular, os botoes
+   reaparecem na barra de cima — nunca os dois lugares ao mesmo tempo.
+   A regra precisa dos dois nomes: `.chip` vem depois no arquivo e, com a
+   mesma especificidade, o `display: inline-flex` dele ganhava de um
+   `.so-mobile { display: none }` sozinho. */
+.chip.so-mobile { display: none; }
 
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
   .corpo { padding: 16px 16px 48px; }
   .topbar { padding: 11px 16px; }
-  .so-mobile { display: inline-flex; }
+  .chip.so-mobile { display: inline-flex; }
 }
 
 /* Ancora de rolagem: a trilha leva a secao sem ela ficar escondida atras

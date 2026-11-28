@@ -22,7 +22,12 @@ const TEMA_INICIAL = `try{var t=localStorage.getItem('painel-tema');document.doc
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="pt-BR" data-theme="light">
+    // O HTML entregue pelo servidor ja vem claro, para valer tambem com o
+    // JavaScript bloqueado. Quando a pessoa tiver escolhido o escuro, o
+    // script abaixo troca o atributo antes da hidratacao — e e exatamente por
+    // isso que o aviso de divergencia fica suprimido aqui: a diferenca e
+    // intencional e so neste no.
+    <html lang="pt-BR" data-theme="light" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: TEMA_INICIAL }} />
       </head>
