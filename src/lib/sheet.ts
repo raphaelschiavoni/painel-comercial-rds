@@ -245,12 +245,16 @@ export async function lerPlanilha(sheetId = env.sheetId): Promise<{ linhas: Linh
  * Identidade da venda = (conversa, data da venda, valor). A mesma venda esta
  * escrita na aba consolidada e na aba do mes, e isso e uma venda so.
  *
- * O que mudou: duas linhas iguais DENTRO da mesma aba sao duas vendas de
- * verdade, nao uma repetida — a familia fecha dois chales iguais no mesmo
- * atendimento e a planilha registra duas linhas identicas. A versao anterior
- * colapsava as duas em uma e engolia 255 vendas, R$ 1.056.589. Por isso a
- * quantidade final de cada venda e o MAIOR numero de ocorrencias visto numa
- * unica aba: nunca a soma entre abas (que duplicaria), nunca 1 (que perdia).
+ * Duas linhas iguais DENTRO da mesma aba podem ser duas vendas de verdade (a
+ * familia fecha dois chales iguais no mesmo atendimento) ou a mesma linha
+ * colada duas vezes. Quem desempata e a outra aba, porque a venda esta escrita
+ * na consolidada E na aba do mes: se as duas repetem, repetiu de verdade; se
+ * so uma repete, foi erro de digitacao naquela aba. Por isso a quantidade
+ * final e o MENOR numero de ocorrencias entre as abas — nunca a soma (que
+ * duplicaria), nunca 1 (que perderia a venda gemea legitima).
+ *
+ * Sem esse desempate seriam +255 vendas e +R$ 1.056.589, quase tudo numa aba
+ * so (nov/dez-2025, 253 das 255). Com ele, +5 vendas e +R$ 25.770.
  *
  * Linhas sem URL de conversa sao os totalizadores de rodape da planilha, nao
  * vendas: entram somente na contagem de descarte.

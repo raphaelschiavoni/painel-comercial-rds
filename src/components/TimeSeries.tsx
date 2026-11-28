@@ -39,6 +39,32 @@ export function TimeSeries({ dados }: { dados: Ponto[] }) {
     }
   }, [dados, iw, ih])
 
+  /**
+   * Sabado e domingo sombreados. Muda a leitura do grafico: a queda que
+   * parecia aleatoria vira o fim de semana, e o pico do meio da semana
+   * aparece sozinho.
+   *
+   * Acima de ~10 semanas as faixas ficam mais estreitas que o espaco entre
+   * elas e o fundo todo vira listra — ai e melhor nao desenhar nada.
+   */
+  const faixas = useMemo(() => {
+    if (dados.length < 2 || dados.length > 70) return []
+    const n = dados.length - 1
+    const largura = iw / n
+    const fs: { x: number; w: number }[] = []
+    dados.forEach((d, i) => {
+      // Meio-dia em UTC: longe das duas bordas do dia, entao o dia da semana
+      // nao escorrega por fuso.
+      const semana = new Date(`${d.dia}T12:00:00Z`).getUTCDay()
+      if (semana !== 0 && semana !== 6) return
+      const centro = M.left + (i / n) * iw
+      const x = Math.max(M.left, centro - largura / 2)
+      const fim = Math.min(M.left + iw, centro + largura / 2)
+      if (fim > x) fs.push({ x, w: fim - x })
+    })
+    return fs
+  }, [dados, iw])
+
   if (!dados.length) {
     return <p style={{ fontSize: 13, color: 'var(--ink-muted)' }}>Sem dados no periodo.</p>
   }
@@ -81,6 +107,13 @@ export function TimeSeries({ dados }: { dados: Ponto[] }) {
             <stop offset="100%" stopColor="var(--series-1)" stopOpacity="0.02" />
           </linearGradient>
         </defs>
+
+        {faixas.map((f) => (
+          <rect
+            key={f.x} x={f.x} y={M.top} width={f.w} height={ih}
+            fill="color-mix(in srgb, var(--ink) 5%, transparent)"
+          />
+        ))}
 
         {ticks.map((t) => (
           <g key={t.y}>

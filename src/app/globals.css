@@ -2,14 +2,19 @@
 
 :root {
   color-scheme: light;
-  --plane:        #f9f9f7;
-  --surface:      #fcfcfb;
-  --ink:          #0b0b0b;
-  --ink-2:        #52514e;
-  --ink-muted:    #898781;
-  --grid:         #e1e0d9;
-  --axis:         #c3c2b7;
-  --ring:         rgba(11, 11, 11, 0.10);
+  /* Fundo levemente azulado e cartao branco puro: o contraste que faz o
+     cartao "flutuar" sem precisar de sombra. */
+  --plane:        #eef1f5;
+  --surface:      #ffffff;
+  --rail:         #1e2733;
+  --rail-ink:     rgba(255, 255, 255, 0.60);
+  --pill:         #2c3a4c;
+  --ink:          #16202c;
+  --ink-2:        #4d5968;
+  --ink-muted:    #8b95a3;
+  --grid:         #e7eaef;
+  --axis:         #c3cad4;
+  --ring:         rgba(22, 32, 44, 0.11);
   --series-1:     #2a78d6;
   --series-2:     #eb6834;
   --series-3:     #1baf7a;
@@ -19,6 +24,17 @@
   --warning:      #fab219;
   --critical:     #d03b3b;
   --good-text:    #006300;
+
+  /* Circulos dos cartoes de indicador. Chapados, um por metrica. */
+  --i-dinheiro:   #27a567;
+  --i-vendas:     #3b82c4;
+  --i-ticket:     #7b6bcf;
+  --i-reserva:    #2aa8a8;
+  --i-conversa:   #3aa0d1;
+  --i-gente:      #e8883a;
+  --i-media:      #5a74c9;
+  --i-alerta:     #d9a62b;
+  --i-falha:      #d8564b;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -26,6 +42,9 @@
     color-scheme: dark;
     --plane:      #0d0d0d;
     --surface:    #1a1a19;
+    --rail:       #121212;
+    --rail-ink:   rgba(255, 255, 255, 0.55);
+    --pill:       #2e2e2c;
     --ink:        #ffffff;
     --ink-2:      #c3c2b7;
     --ink-muted:  #898781;
@@ -43,7 +62,9 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --plane: #0d0d0d; --surface: #1a1a19; --ink: #fff; --ink-2: #c3c2b7;
+  --plane: #0d0d0d; --surface: #1a1a19; --rail: #121212;
+  --rail-ink: rgba(255,255,255,0.55); --pill: #2e2e2c;
+  --ink: #fff; --ink-2: #c3c2b7;
   --ink-muted: #898781; --grid: #2c2c2a; --axis: #383835;
   --ring: rgba(255,255,255,0.10);
   --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
@@ -51,6 +72,7 @@
 }
 
 * { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
 
 body {
   margin: 0;
@@ -60,25 +82,138 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* ---------- esqueleto: trilha escura + area de trabalho ---------- */
+
+.shell { display: grid; grid-template-columns: 62px minmax(0, 1fr); min-height: 100vh; }
+
+.rail {
+  background: var(--rail);
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 13px 0; position: sticky; top: 0; height: 100vh;
+}
+.rail-marca { margin-bottom: 10px; display: block; }
+.rail a, .rail button {
+  width: 40px; height: 40px; border-radius: 9px; display: grid; place-items: center;
+  color: var(--rail-ink); background: transparent; border: 0; cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.rail a:hover, .rail button:hover { background: rgba(255, 255, 255, 0.11); color: #fff; }
+.rail .empurra { margin-top: auto; }
+
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  background: var(--surface); border-bottom: 1px solid var(--ring);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 13px;
+  padding: 11px 24px;
+}
+.topbar h1 { font-size: 17px; font-weight: 650; letter-spacing: -0.015em; margin: 0; }
+
+.corpo { padding: 20px 24px 64px; max-width: 1480px; }
+
+/* Sair vive na trilha. Quando a trilha some no celular, o botao reaparece
+   na barra de cima — nunca os dois ao mesmo tempo. */
+.so-mobile { display: none; }
+
+@media (max-width: 760px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .rail { display: none; }
+  .corpo { padding: 16px 16px 48px; }
+  .topbar { padding: 11px 16px; }
+  .so-mobile { display: inline-flex; }
+}
+
+/* Ancora de rolagem: a trilha leva a secao sem ela ficar escondida atras
+   da barra que fica colada no topo. */
+section[id] { scroll-margin-top: 72px; }
+
+/* ---------- barra de filtros ---------- */
+
+.filtros { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.filtros-rotulo { font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-right: 1px; }
+
+select.pill, button.pill {
+  background: var(--pill); color: #fff;
+  border: 1px solid var(--pill); border-radius: 6px;
+  padding: 7px 12px; font-size: 12.5px; font-weight: 500; font-family: inherit;
+  cursor: pointer; line-height: 1.25;
+  transition: filter 120ms ease;
+}
+select.pill:hover, button.pill:hover { filter: brightness(1.18); }
+select.pill {
+  appearance: none; padding-right: 27px;
+  /* Seta desenhada no proprio fundo: evita o estilo nativo do sistema,
+     que ignora a cor escura da pilula. */
+  background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23ffffff' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 9px center;
+}
+select.pill option { background: var(--surface); color: var(--ink); }
+
+button.pill.icone { padding: 7px 9px; display: inline-grid; place-items: center; }
+button.pill.vazada {
+  background: var(--surface); color: var(--ink-2); border-color: var(--ring);
+}
+button.pill.vazada[data-on="true"] { background: var(--pill); border-color: var(--pill); color: #fff; }
+
+/* ---------- cartoes de indicador (4 por linha, 2 linhas) ---------- */
+
+.kpi8 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin-bottom: 16px; }
+@media (max-width: 1240px) { .kpi8 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px)  { .kpi8 { grid-template-columns: minmax(0, 1fr); } }
+
+.kpi-card {
+  position: relative; display: flex; align-items: center; gap: 14px;
+  background: var(--surface); border: 1px solid var(--ring); border-radius: 10px;
+  padding: 15px 17px; min-height: 102px;
+}
+.kpi-icon {
+  flex: 0 0 auto; width: 56px; height: 56px; border-radius: 50%;
+  display: grid; place-items: center; color: #fff;
+}
+.kpi-num {
+  font-size: 24px; font-weight: 680; letter-spacing: -0.025em; line-height: 1.12;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.kpi-cap { font-size: 12.5px; font-weight: 550; color: var(--ink-2); margin-top: 5px; line-height: 1.25; }
+/* O complemento fica numa linha so: duas linhas de cinza miudo empurram o
+   numero para cima e o cartao perde o alinhamento com os vizinhos. */
+.kpi-nota {
+  font-size: 11px; color: var(--ink-muted); margin-top: 2px; line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.kpi-ajuda {
+  position: absolute; right: 9px; bottom: 7px;
+  width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--ring);
+  color: var(--ink-muted); font-size: 10px; line-height: 1;
+  display: grid; place-items: center; cursor: help; user-select: none;
+}
+
+/* ---------- cartoes de conteudo ---------- */
+
 .card {
   background: var(--surface);
   border: 1px solid var(--ring);
-  border-radius: 12px;
-  padding: 18px 20px;
+  border-radius: 10px;
+  padding: 16px 18px;
 }
-
+.card-head {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px;
+  margin: -16px -18px 14px; padding: 12px 18px 11px;
+  border-bottom: 1px solid var(--grid);
+}
+/* Legenda comprida cai para a linha de baixo inteira em vez de espremer o
+   titulo contra a borda. */
+.card-head .card-sub { flex: 1 1 auto; min-width: 0; }
 .card-title {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  color: var(--ink-2);
-  margin: 0 0 2px;
+  color: var(--ink);
+  margin: 0;
 }
-
 .card-sub {
   font-size: 12px;
   color: var(--ink-muted);
-  margin: 0 0 16px;
+  margin: 0;
 }
 
 .kpi-label { font-size: 12px; color: var(--ink-muted); font-weight: 500; }
@@ -98,6 +233,15 @@ table.dt td {
 table.dt tr:last-child td { border-bottom: none; }
 table.dt .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.dt tbody tr:hover td { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+
+/* Medalha de posicao no ranking — o unico lugar onde a ordem importa. */
+.posicao {
+  display: inline-grid; place-items: center;
+  width: 20px; height: 20px; border-radius: 5px; margin-right: 9px;
+  font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink-2);
+}
+.posicao[data-topo="true"] { background: var(--series-1); color: #fff; }
 
 .chip {
   display: inline-flex; align-items: center; gap: 6px;
@@ -146,6 +290,6 @@ select.ctl, input.ctl {
 
 .scroll-x { overflow-x: auto; }
 
-@media (max-width: 900px) {
-  .grid-2 { grid-template-columns: minmax(0, 1fr) !important; }
+@media (max-width: 1100px) {
+  .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr) !important; }
 }
