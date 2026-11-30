@@ -1,11 +1,11 @@
 import '@/lib/boot'
 import { NextRequest, NextResponse } from 'next/server'
 import {
-  kpis, listaAgentes, listaCanais, motivosNaoVenda, porAtendente, porCanal,
-  serieDiaria, statusBanco, ultimasVendas, type Filters,
+  kpis, leadsPorDia, leadsPorMes, listaAgentes, listaCanais, motivosNaoVenda, porAtendente, porCanal,
+  serieDiaria, statusBanco, totalLeads, ultimasVendas, type Filters,
 } from '@/lib/metrics'
 import {
-  aRevisar, kpisPlanilha, lacunasAtendente, listaOrigens, perfisPlanilha,
+  aRevisar, coberturaPorMes, kpisPlanilha, lacunasAtendente, listaOrigens, perfisPlanilha,
   porAtendentePlanilha, porHotelPlanilha, porOrigemPlanilha, serieDiariaPlanilha,
   statusPlanilha, ultimasVendasPlanilha,
 } from '@/lib/metrics-sheet'
@@ -36,6 +36,13 @@ export async function GET(req: NextRequest) {
   try {
     if (fonte === 'planilha') {
       const status = statusPlanilha()
+
+      // A planilha so registra quem FECHOU, entao o denominador nao existe
+      // nela: o lead vem da conversa do Chatwoot. E o cruzamento que faltava
+      // — demanda medida de um lado, venda confirmada do outro.
+      const leads = totalLeads(f)
+      const base = kpisPlanilha(f)
+
       return NextResponse.json({
         fonte,
         filtros: f,
@@ -50,11 +57,14 @@ export async function GET(req: NextRequest) {
           perfisSub: 'Rotulos de periodo e de pacote nas vendas do periodo.',
           dataCampo: 'data da venda',
         },
-        kpis: kpisPlanilha(f),
+        kpis: { ...base, leads, taxaConversao: leads ? base.vendas / leads : 0 },
         atendentes: porAtendentePlanilha(f),
         canais: porOrigemPlanilha(f),
         hoteis: porHotelPlanilha(f),
         serie: serieDiariaPlanilha(f),
+        leadsSerie: leadsPorDia(f),
+        leadsMes: leadsPorMes(f),
+        cobertura: coberturaPorMes(f),
         motivos: perfisPlanilha(f),
         vendas: ultimasVendasPlanilha(f),
         revisar: aRevisar(),
@@ -84,6 +94,10 @@ export async function GET(req: NextRequest) {
       canais: porCanal(f),
       hoteis: [],
       serie: serieDiaria(f),
+      leadsSerie: leadsPorDia(f),
+      leadsMes: leadsPorMes(f),
+      // Na aba Chatwoot a venda E a conversa, entao a cobertura e sempre total.
+      cobertura: [],
       motivos: motivosNaoVenda(f),
       vendas: ultimasVendas(f),
       revisar: [],

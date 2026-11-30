@@ -84,6 +84,35 @@ export function kpisPlanilha(f: Filters): Kpis {
   }
 }
 
+export interface CoberturaRow { mes: string; vendas: number; comConversa: number }
+
+/**
+ * Quanto do mes e mensuravel.
+ *
+ * A taxa de conversao so faz sentido quando os dois lados falam do mesmo
+ * universo: a venda sai da planilha, o lead sai da conversa do Chatwoot. Se a
+ * conversa que gerou a venda nao esta no banco, a venda e contada e a pessoa
+ * nao — e a divisao da numero maior que 100%, como deu em out/2026: 581
+ * vendas para 52 leads.
+ *
+ * Esta consulta mede a sobreposicao: das vendas do mes, quantas tem conversa
+ * conhecida. Serve de semaforo — abaixo de 90% o painel esconde a taxa em vez
+ * de publicar um numero inventado.
+ */
+export function coberturaPorMes(f: Filters): CoberturaRow[] {
+  const w = where(f)
+  return all<CoberturaRow>(
+    `SELECT substr(v.data_venda, 1, 7) AS mes,
+            COUNT(*) AS vendas,
+            SUM(CASE WHEN c.id IS NOT NULL THEN 1 ELSE 0 END) AS comConversa
+       FROM vendas_planilha v
+       LEFT JOIN conversations c ON c.id = v.conversation_id
+      WHERE ${w.sql}
+      GROUP BY mes ORDER BY mes`,
+    w.params,
+  )
+}
+
 export function porAtendentePlanilha(f: Filters): AgentRow[] {
   const w = where(f)
   const rows = all<{ nome: string | null; faturamento: number; vendas: number; conversas: number }>(

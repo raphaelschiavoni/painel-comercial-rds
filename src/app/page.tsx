@@ -30,6 +30,12 @@ interface Resposta {
   canais: Dimensao[]
   hoteis: Dimensao[]
   serie: { dia: string; faturamento: number; vendas: number; conversas: number }[]
+  /** Demanda por dia: pessoas distintas que abriram conversa. */
+  leadsSerie: { dia: string; leads: number; conversas: number }[]
+  /** Demanda por mes. Nao e a soma da serie diaria — ver leadsPorMes(). */
+  leadsMes: { mes: string; leads: number; conversas: number }[]
+  /** Quantas vendas do mes tem conversa conhecida: sem isso a taxa mente. */
+  cobertura: { mes: string; vendas: number; comConversa: number }[]
   motivos: { motivo: string; total: number }[]
   vendas: { id: number; contato: string | null; atendente: string | null; canal: string | null; valor: number; reserva: string | null; quando: number | string; status: string | null }[]
   revisar: { id: string; cliente: string | null; atendente: string | null; valor: number; data_venda: string | null; url: string | null }[]
@@ -51,6 +57,14 @@ const PERIODOS = [
 function iso(d: Date): string {
   const z = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`
+}
+
+const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez']
+
+/** aaaa-mm -> "abr/26", que cabe no rotulo da barra. */
+function mesCurto(s: string): string {
+  const [a, m] = s.split('-')
+  return `${MESES[Number(m) - 1] ?? m}/${a.slice(2)}`
 }
 
 /** aaaa-mm-dd -> dd/mm, para caber dentro da pilula de filtro. */
@@ -216,11 +230,89 @@ export default function Painel() {
 
   const comVenda = dados?.atendentes.filter((a) => a.nome !== 'Sem atendente' && a.vendas > 0).length ?? 0
 
-  // Media por dia COM movimento, nao por dia do calendario: numa janela de 12
-  // meses sobre uma base que comeca no meio, dividir pelo calendario diria
-  // metade do que a operacao realmente fatura num dia de trabalho.
-  const diasComVenda = dados?.serie.filter((d) => d.faturamento > 0).length ?? 0
-  const mediaDia = diasComVenda > 0 ? (k?.faturamento ?? 0) / diasComVenda : 0
+  /**
+   * Leads e vendas lado a lado, mes a mes.
+   *
+   * As vendas somam a serie diaria — soma de soma e exata. Os leads NAO:
+   * vem da consulta mensal propria, senao quem escreveu em dois dias viraria
+   * duas pessoas no mes.
+   */
+  const meses = useMemo(() => {
+    const venda = new Map<string, { vendas: number; faturamento: number }>()
+    for (const d of dados?.serie ?? []) {
+      const k = d.dia.slice(0, 7)
+      const a = venda.get(k) ?? { vendas: 0, faturamento: 0 }
+      a.vendas += d.vendas
+      a.faturamento += d.faturamento
+      venda.set(k, a)
+    }
+    // Recorte pela janela pedida. A conversa e datada no fuso de Brasilia e a
+    // janela chega em UTC, entao uma conversa da virada aparece no mes
+    // anterior: numa consulta de janeiro a agosto surgia uma linha "dez/25"
+    // com 9 leads e nenhuma venda, que virava uma barra de 0% no grafico.
+    const ini = intervalo ? intervalo.de : iso(new Date(Date.now() - dias * 86400000))
+    const fim = intervalo ? intervalo.ate : hoje
+    const dentro = (m: string) => m >= ini.slice(0, 7) && m <= fim.slice(0, 7)
+
+    const chaves = new Set([...venda.keys(), ...(dados?.leadsMes ?? []).map((m) => m.mes)])
+    return [...chaves].filter(dentro).sort().map((mes) => {
+      const v = venda.get(mes) ?? { vendas: 0, faturamento: 0 }
+      const l = dados?.leadsMes.find((m) => m.mes === mes)
+      const cob = dados?.cobertura.find((c) => c.mes === mes)
+      const leads = l?.leads ?? 0
+      // Sem cobertura informada (aba Chatwoot) a venda E a conversa, entao
+      // vale 1. Com cobertura, e a fracao das vendas que tem conversa.
+      const cobertura = cob ? (cob.vendas ? cob.comConversa / cob.vendas : 0) : 1
+      return {
+        mes,
+        leads,
+        vendas: v.vendas,
+        faturamento: v.faturamento,
+        cobertura,
+        // Abaixo de 90% das vendas com conversa conhecida, o denominador esta
+        // furado e a divisao produz numero sem sentido — melhor nao exibir.
+        medivel: leads > 0 && cobertura >= 0.9,
+        conversao: leads ? v.vendas / leads : 0,
+      }
+    })
+  }, [dados, intervalo, dias, hoje])
+
+  const mesesRuins = meses.filter((m) => m.vendas > 0 && !m.medivel)
+  const mesesBons = meses.filter((m) => m.medivel)
+
+  // A taxa do periodo inteiro so vale se o periodo inteiro for medivel: um
+  // unico mes sem conversas ja puxa o numero para cima.
+  const conversaoConfiavel = meses.length > 0 && mesesRuins.length === 0
+
+  // Faturamento e leads nao cabem no mesmo eixo (milhoes contra dezenas),
+  // entao viram dois graficos com a mesma grade de dias.
+  const serieFaturamento = useMemo(
+    () => (dados?.serie ?? []).map((d) => ({
+      dia: d.dia,
+      valor: d.faturamento,
+      dica: (
+        <>
+          <div><b>{brl(d.faturamento)}</b></div>
+          <div className="muted">{num(d.vendas)} venda(s) · {num(d.conversas)} conversa(s)</div>
+        </>
+      ),
+    })),
+    [dados],
+  )
+
+  const serieLeads = useMemo(
+    () => (dados?.leadsSerie ?? []).map((d) => ({
+      dia: d.dia,
+      valor: d.leads,
+      dica: (
+        <>
+          <div><b>{num(d.leads)} pessoa(s)</b></div>
+          <div className="muted">{num(d.conversas)} conversa(s) aberta(s)</div>
+        </>
+      ),
+    })),
+    [dados],
+  )
 
   /** Os oito indicadores do topo, na ordem em que a diretoria le. */
   const cartoes: Cartao[] = !k ? [] : planilha
@@ -231,14 +323,19 @@ export default function Painel() {
           ajuda: 'Uma venda por linha da planilha. Duas linhas iguais contam duas vezes quando as abas concordam.' },
         { rotulo: 'Ticket medio', valor: brl(k.ticketMedio), nota: 'por venda fechada', cor: 'var(--i-ticket)', icone: 'etiqueta',
           ajuda: 'Faturamento dividido pelo numero de vendas.' },
+        { rotulo: 'Leads', valor: num(k.leads), nota: 'pessoas que procuraram no periodo', cor: 'var(--i-conversa)', icone: 'gente',
+          ajuda: 'Pessoas distintas que abriram conversa num canal comercial do Chatwoot, contadas pelo dia em que chegaram. Caixas de RH e Compras ficam de fora. Este numero nao sai da planilha: a planilha so registra quem fechou.' },
+        { rotulo: 'Taxa de conversao',
+          valor: conversaoConfiavel ? pct(k.taxaConversao) : '—',
+          nota: conversaoConfiavel ? 'vendas sobre leads do periodo' : 'periodo sem conversa para parte das vendas',
+          cor: conversaoConfiavel ? 'var(--i-media)' : 'var(--i-falha)', icone: 'porcento',
+          ajuda: conversaoConfiavel
+            ? 'Vendas da planilha divididas pelas pessoas que procuraram no mesmo periodo. E a taxa DO PERIODO: quem chegou no fim do mes talvez feche no mes seguinte e ainda assim conta no denominador de agora.'
+            : 'Escondida de proposito. Parte das vendas do periodo nao tem a conversa correspondente no banco do Chatwoot, entao o denominador esta incompleto e a divisao daria um numero maior que a realidade — em alguns meses, acima de 100%. A tabela "Demanda e conversao por mes" mostra mes a mes qual parte e confiavel.' },
         { rotulo: 'Reservas', valor: num(k.reservas), nota: 'numeros de reserva distintos', cor: 'var(--i-reserva)', icone: 'calendario',
           ajuda: 'Conta numeros de reserva diferentes. So e confiavel de julho/2026 em diante — antes disso a coluna Reserva estava vazia.' },
-        { rotulo: 'Conversas com venda', valor: num(k.conversas), nota: 'atendimentos que fecharam', cor: 'var(--i-conversa)', icone: 'conversa',
-          ajuda: 'Conversas distintas do Chatwoot que aparecem nas vendas do periodo.' },
         { rotulo: 'Atendentes com venda', valor: num(comVenda), nota: 'no periodo selecionado', cor: 'var(--i-gente)', icone: 'gente',
           ajuda: 'Quantas pessoas diferentes fecharam ao menos uma venda. Grafias do mesmo nome ja vem unidas.' },
-        { rotulo: 'Media por dia', valor: brl(mediaDia), nota: `${num(diasComVenda)} dia(s) com movimento`, cor: 'var(--i-media)', icone: 'grafico',
-          ajuda: 'Faturamento dividido pelos dias que tiveram venda, nao pelos dias do calendario.' },
         { rotulo: 'Sem atendente', valor: brl(k.semAtendenteValor), nota: `${num(k.semAtendenteVendas)} venda(s) fora do ranking`, cor: k.semAtendenteVendas > 0 ? 'var(--i-alerta)' : 'var(--i-reserva)', icone: 'alerta',
           ajuda: 'Vendas com a coluna Atendente vazia na planilha. Entram no faturamento, mas em nenhum ranking.' },
       ]
@@ -267,6 +364,16 @@ export default function Painel() {
   if (dados?.lacunas.length) {
     alertas.push(
       `O ranking de atendente nao cobre o periodo todo. ${dados.lacunas.join('; ')}. Preencher a coluna Atendente na planilha resolve.`,
+    )
+  }
+  // Vem antes do aviso de atendente: enquanto a conversa nao estiver no banco,
+  // nao existe funil nenhum para aquele mes — nem taxa, nem valor por lead.
+  if (mesesRuins.length > 0) {
+    const pior = [...mesesRuins].sort((a, b) => a.cobertura - b.cobertura)[0]
+    alertas.push(
+      `Sem taxa de conversao em ${mesesRuins.length} mes(es) do periodo (${mesesRuins.map((m) => mesCurto(m.mes)).join(', ')}): ` +
+      `essas vendas estao na planilha mas a conversa que as gerou nao esta no banco do Chatwoot - em ${mesCurto(pior.mes)} so ${pct(pior.cobertura)} das vendas tem conversa. ` +
+      `Sem a conversa nao da para contar a pessoa que procurou, entao o denominador fica menor que o numerador. Rodar a carga historica do Chatwoot nesses meses resolve.`,
     )
   }
   if (k && k.semAtendenteVendas > 0) {
@@ -301,6 +408,7 @@ export default function Painel() {
         <img src="/logo-rds.png" alt="Rede dos Sonhos" width={34} height={24} className="rail-marca" style={{ height: 24, width: 'auto' }} />
         <a href="#visao" title="Visao geral"><Icone nome="casa" tamanho={19} /></a>
         <a href="#tempo" title="Faturamento por dia"><Icone nome="grafico" tamanho={19} /></a>
+        <a href="#leads" title="Leads e conversao"><Icone nome="conversa" tamanho={19} /></a>
         <a href="#ranking" title="Ranking de atendentes"><Icone nome="trofeu" tamanho={19} /></a>
         <a href="#vendas" title="Ultimas vendas"><Icone nome="lista" tamanho={19} /></a>
         {!!dados?.revisar.length && <a href="#revisar" title="A revisar"><Icone nome="banco" tamanho={19} /></a>}
@@ -447,7 +555,7 @@ export default function Painel() {
                 <h2 className="card-title">Faturamento por dia</h2>
                 <p className="card-sub">por {r?.dataCampo ?? 'dia'} · faixa cinza = fim de semana</p>
               </div>
-              <TimeSeries dados={dados?.serie ?? []} />
+              <TimeSeries dados={serieFaturamento} id="fat" rotulo="Faturamento por dia" />
             </div>
 
             <div className="card">
@@ -456,6 +564,97 @@ export default function Painel() {
                 <p className="card-sub">{r?.dimensaoSub ?? ''}</p>
               </div>
               <BarList larguraRotulo={132} formatar={brl} itens={dimItens(dados?.canais)} />
+            </div>
+          </section>
+
+          <section id="leads" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)', gap: 13, marginBottom: 16 }} className="grid-2">
+            <div className="card">
+              <div className="card-head">
+                <h2 className="card-title">Leads por dia</h2>
+                <p className="card-sub">
+                  pessoas distintas que abriram conversa, pelo dia em que chegaram
+                  {fonte === 'planilha' && ' · nao segue o filtro de origem, que e da planilha'}
+                </p>
+              </div>
+              <TimeSeries dados={serieLeads} id="leads" rotulo="Leads por dia" cor="var(--i-conversa)" formatarEixo={num} />
+            </div>
+
+            <div className="card">
+              <div className="card-head">
+                <h2 className="card-title">Conversao por mes</h2>
+                <p className="card-sub">vendas do mes sobre leads do mes</p>
+              </div>
+              <BarList
+                larguraRotulo={74}
+                cor="var(--i-media)"
+                formatar={pct}
+                vazio="Nenhum mes do periodo tem conversa para as vendas - sem denominador nao ha taxa."
+                itens={mesesBons.map((m) => ({
+                  chave: m.mes,
+                  rotulo: mesCurto(m.mes),
+                  valor: m.conversao,
+                  detalhe: `${num(m.vendas)}/${num(m.leads)}`,
+                  dica: (
+                    <>
+                      <div><b>{mesCurto(m.mes)}</b> · {pct(m.conversao)}</div>
+                      <div>{num(m.leads)} lead(s) · {num(m.vendas)} venda(s)</div>
+                      <div className="muted">{brl(m.faturamento)}</div>
+                    </>
+                  ),
+                }))}
+              />
+            </div>
+          </section>
+
+          <section id="mes" className="card" style={{ marginBottom: 16 }}>
+            <div className="card-head">
+              <h2 className="card-title">Demanda e conversao por mes</h2>
+              <p className="card-sub">
+                leads do Chatwoot cruzados com as vendas da planilha · &ldquo;cobertura&rdquo; e quanto das
+                vendas do mes tem a conversa no banco; abaixo de 90% a taxa nao e calculavel ·
+                o primeiro e o ultimo mes podem estar cortados pelo periodo escolhido
+              </p>
+            </div>
+            <div className="scroll-x">
+              <table className="dt">
+                <thead>
+                  <tr>
+                    <th>Mes</th>
+                    <th className="num">Leads</th>
+                    <th className="num">Vendas</th>
+                    <th className="num">Conversao</th>
+                    <th className="num">Faturamento</th>
+                    <th className="num">Ticket medio</th>
+                    <th className="num">Faturamento por lead</th>
+                    <th className="num">Cobertura</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {meses.map((m) => (
+                    <tr key={m.mes}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{mesCurto(m.mes)}</td>
+                      <td className="num">{num(m.leads)}</td>
+                      <td className="num">{num(m.vendas)}</td>
+                      <td className="num" style={{ color: m.medivel ? undefined : 'var(--ink-muted)' }}>
+                        {m.medivel
+                          ? pct(m.conversao)
+                          : <span title="Parte das vendas deste mes nao tem conversa no Chatwoot, entao faltam leads no denominador e a conta daria um numero inflado.">sem base</span>}
+                      </td>
+                      <td className="num">{brl(m.faturamento)}</td>
+                      <td className="num">{m.vendas ? brl(m.faturamento / m.vendas) : '-'}</td>
+                      {/* Quanto vale cada pessoa que chega: e o numero que diz
+                          se vale a pena pagar mais caro por mais demanda. */}
+                      <td className="num">{m.medivel ? brl(m.faturamento / m.leads) : '-'}</td>
+                      <td className="num" style={{ color: m.medivel ? 'var(--good-text)' : 'var(--critical)' }}>
+                        {pct(m.cobertura)}
+                      </td>
+                    </tr>
+                  ))}
+                  {!meses.length && (
+                    <tr><td colSpan={8} style={{ color: 'var(--ink-muted)' }}>Sem dados no periodo.</td></tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </section>
 

@@ -1,20 +1,41 @@
 'use client'
-import { useMemo, useState } from 'react'
-import { compacto, brl, dataCurta, num } from '@/lib/format'
+import { useMemo, useState, type ReactNode } from 'react'
+import { compacto, dataCurta } from '@/lib/format'
 import { Tip, useTip } from './Tip'
 import { useWidth } from './useWidth'
 
-export interface Ponto { dia: string; faturamento: number; vendas: number; conversas: number }
+export interface Ponto {
+  dia: string
+  valor: number
+  /** O conteudo da dica. Fica fora do componente de proposito: so quem chama
+   *  sabe se o numero e dinheiro, pessoa ou porcentagem. */
+  dica?: ReactNode
+}
 
 const M = { top: 12, right: 14, bottom: 26, left: 54 }
 const ALTURA = 240
 
 /**
- * Faturamento diario: area + linha, com crosshair.
- * Uma unica medida no eixo — quantidade de vendas aparece so na dica,
- * nunca como segundo eixo.
+ * Serie diaria: area + linha, com crosshair.
+ * Uma unica medida no eixo — qualquer numero de apoio aparece so na dica,
+ * nunca como segundo eixo. Faturamento e leads vivem em grandezas diferentes
+ * (milhoes contra dezenas), entao sao dois graficos, nao duas linhas.
  */
-export function TimeSeries({ dados }: { dados: Ponto[] }) {
+export function TimeSeries({
+  dados,
+  cor = 'var(--series-1)',
+  formatarEixo = compacto,
+  rotulo = 'Serie por dia',
+  id = 'ts',
+}: {
+  dados: Ponto[]
+  cor?: string
+  formatarEixo?: (n: number) => string
+  rotulo?: string
+  /** Unico na pagina: dois gradientes com o mesmo id fazem o segundo grafico
+   *  pintar com a cor do primeiro. */
+  id?: string
+}) {
   const { ref, width } = useWidth<HTMLDivElement>(720)
   const { tip, show, hide } = useTip()
   const [ativo, setAtivo] = useState<number | null>(null)
@@ -24,7 +45,7 @@ export function TimeSeries({ dados }: { dados: Ponto[] }) {
   const ih = ALTURA - M.top - M.bottom
 
   const { pontos, ticks, max } = useMemo(() => {
-    const maxV = Math.max(1, ...dados.map((d) => d.faturamento))
+    const maxV = Math.max(1, ...dados.map((d) => d.valor))
     const passo = Math.pow(10, Math.floor(Math.log10(maxV)))
     const teto = Math.ceil(maxV / passo) * passo
     const n = Math.max(1, dados.length - 1)
@@ -33,7 +54,7 @@ export function TimeSeries({ dados }: { dados: Ponto[] }) {
       pontos: dados.map((d, i) => ({
         ...d,
         x: M.left + (i / n) * iw,
-        y: M.top + ih - (d.faturamento / teto) * ih,
+        y: M.top + ih - (d.valor / teto) * ih,
       })),
       ticks: [0, 0.25, 0.5, 0.75, 1].map((t) => ({ v: teto * t, y: M.top + ih - t * ih })),
     }
@@ -87,8 +108,7 @@ export function TimeSeries({ dados }: { dados: Ponto[] }) {
     show(e, (
       <>
         <div className="muted">{p.dia.split('-').reverse().join('/')}</div>
-        <div><b>{brl(p.faturamento)}</b></div>
-        <div className="muted">{num(p.vendas)} venda(s) · {num(p.conversas)} conversa(s)</div>
+        {p.dica}
       </>
     ))
   }
@@ -97,14 +117,14 @@ export function TimeSeries({ dados }: { dados: Ponto[] }) {
     <div ref={ref} style={{ width: '100%' }}>
       <svg
         width={w} height={ALTURA} role="img"
-        aria-label="Faturamento por dia"
+        aria-label={rotulo}
         onMouseMove={mover}
         onMouseLeave={() => { setAtivo(null); hide() }}
       >
         <defs>
-          <linearGradient id="ts-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--series-1)" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="var(--series-1)" stopOpacity="0.02" />
+          <linearGradient id={`${id}-fill`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={cor} stopOpacity="0.22" />
+            <stop offset="100%" stopColor={cor} stopOpacity="0.02" />
           </linearGradient>
         </defs>
 
@@ -119,13 +139,13 @@ export function TimeSeries({ dados }: { dados: Ponto[] }) {
           <g key={t.y}>
             <line x1={M.left} x2={w - M.right} y1={t.y} y2={t.y} stroke="var(--grid)" strokeWidth="1" />
             <text x={M.left - 8} y={t.y + 4} textAnchor="end" fontSize="10.5" fill="var(--ink-muted)" style={{ fontVariantNumeric: 'tabular-nums' }}>
-              {compacto(t.v)}
+              {formatarEixo(t.v)}
             </text>
           </g>
         ))}
 
-        <path d={area} fill="url(#ts-fill)" />
-        <path d={linha} fill="none" stroke="var(--series-1)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+        <path d={area} fill={`url(#${id}-fill)`} />
+        <path d={linha} fill="none" stroke={cor} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
 
         {ativo !== null && (
           <>
@@ -135,7 +155,7 @@ export function TimeSeries({ dados }: { dados: Ponto[] }) {
             />
             <circle
               cx={pontos[ativo].x} cy={pontos[ativo].y} r="5"
-              fill="var(--series-1)" stroke="var(--surface)" strokeWidth="2"
+              fill={cor} stroke="var(--surface)" strokeWidth="2"
             />
           </>
         )}

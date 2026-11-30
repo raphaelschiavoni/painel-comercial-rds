@@ -295,6 +295,70 @@ export function serieDiaria(f: Filters): SerieRow[] {
   )
 }
 
+export interface SerieLeadRow { dia: string; leads: number; conversas: number }
+
+/**
+ * Quantas pessoas procuraram a rede em cada dia.
+ *
+ * Existe para dar DENOMINADOR ao faturamento: sem isto o painel mostra que
+ * caiu, mas nao se caiu por entrar menos gente ou por converter pior — que e
+ * a pergunta que a diretoria faz primeiro.
+ *
+ * O dia sai de `created_at`, a abertura da conversa, enquanto a venda sai da
+ * data em que foi fechada. Sao datas diferentes de proposito: o lead pertence
+ * ao dia em que chegou. Cruzar as duas da a taxa DO PERIODO (vendas do mes
+ * sobre leads do mes), nao a do grupo (quanto daquele lote especifico de
+ * leads acabou comprando) — no mes a diferenca e pequena, no dia e grande,
+ * porque quem chega hoje costuma fechar semanas depois.
+ */
+export function leadsPorDia(f: Filters): SerieLeadRow[] {
+  const w = janelaLead(f)
+  return all<SerieLeadRow>(
+    `SELECT date(c.created_at, 'unixepoch', '${TZ}') AS dia,
+            COUNT(DISTINCT c.contact_id) AS leads,
+            COUNT(DISTINCT c.id)         AS conversas
+     ${BASE} WHERE ${w.sql} AND ${LEAD}
+      GROUP BY dia ORDER BY dia`,
+    w.params,
+  )
+}
+
+export interface LeadMesRow { mes: string; leads: number; conversas: number }
+
+/**
+ * Leads por mes.
+ *
+ * Precisa de consulta propria em vez de somar a serie diaria: quem escreve na
+ * segunda e de novo na quarta e uma pessoa so no mes, mas duas na soma dos
+ * dias. Com ~1,4 conversa por contato, somar os dias inflaria o denominador e
+ * faria a conversao parecer pior do que e.
+ */
+export function leadsPorMes(f: Filters): LeadMesRow[] {
+  const w = janelaLead(f)
+  return all<LeadMesRow>(
+    `SELECT strftime('%Y-%m', c.created_at, 'unixepoch', '${TZ}') AS mes,
+            COUNT(DISTINCT c.contact_id) AS leads,
+            COUNT(DISTINCT c.id)         AS conversas
+     ${BASE} WHERE ${w.sql} AND ${LEAD}
+      GROUP BY mes ORDER BY mes`,
+    w.params,
+  )
+}
+
+/**
+ * Pessoas distintas no periodo inteiro.
+ *
+ * Mesmo motivo do mensal, um nivel acima: nao da para somar os meses.
+ */
+export function totalLeads(f: Filters): number {
+  const w = janelaLead(f)
+  const r = all<{ leads: number }>(
+    `SELECT COUNT(DISTINCT c.contact_id) AS leads ${BASE} WHERE ${w.sql} AND ${LEAD}`,
+    w.params,
+  )[0]
+  return r?.leads ?? 0
+}
+
 export interface MotivoRow { motivo: string; total: number }
 
 export function motivosNaoVenda(f: Filters): MotivoRow[] {
