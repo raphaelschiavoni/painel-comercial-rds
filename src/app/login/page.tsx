@@ -15,7 +15,9 @@ export default function Login() {
 function Capa() {
   const router = useRouter()
   const params = useSearchParams()
-  const destino = params.get('de') || '/'
+  // So caminho interno: `//site` e `/\site` o navegador le como outro dominio.
+  const pedido = params.get('de') || '/'
+  const destino = /^\/(?![\/\\])/.test(pedido) && !/[\\\u0000-\u001f]/.test(pedido) ? pedido : '/'
 
   const [usuario, setUsuario] = useState('')
   const [senha, setSenha] = useState('')

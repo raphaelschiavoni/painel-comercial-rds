@@ -811,7 +811,7 @@ export default function Painel() {
                         <td>{v.atendente ?? <span style={{ color: 'var(--ink-muted)' }}>sem atendente</span>}</td>
                         <td className="num" style={{ color: 'var(--critical)' }}>{brl2(v.valor)}</td>
                         <td>
-                          {v.url
+                          {v.url && /^https:\/\//i.test(v.url)
                             ? <a href={v.url} target="_blank" rel="noreferrer" style={{ color: 'var(--series-1)' }}>abrir</a>
                             : <span style={{ color: 'var(--ink-muted)' }}>sem link</span>}
                         </td>

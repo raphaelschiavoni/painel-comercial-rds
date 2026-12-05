@@ -37,7 +37,7 @@ A planilha funciona sozinha — não precisa de token do Chatwoot para o painel 
 
 ### Como a planilha é lida
 
-A planilha tem uma aba consolidada **mais uma aba por mês de venda**, então a mesma venda aparece em várias abas. Somar as abas cruas triplica o faturamento (R$ 57 mi contra os R$ 16,8 mi reais). O importador trata isso:
+A planilha tem uma aba consolidada **mais uma aba por mês de venda**, então a mesma venda aparece em várias abas. Somar as abas cruas triplica o faturamento. O importador trata isso:
 
 - **Deduplicação** pela identidade `(conversa, data da venda, valor)`. Duas vendas na mesma conversa em datas ou valores diferentes continuam contando como duas — são legítimas.
 - **Linhas de totalizador** (sem URL de conversa) são descartadas: são somatórios que alguém deixou no meio dos dados, não vendas.
@@ -114,7 +114,7 @@ Abre em `http://localhost:3005`. A carga histórica começa sozinha; acompanhe o
 
 No Chatwoot: **Configurações → Integrações → Webhooks → Adicionar novo**.
 
-- URL: `https://SEU-PAINEL/api/webhook?secret=O_VALOR_DE_WEBHOOK_SECRET`
+- URL: `https://SEU-PAINEL/api/webhook?secret=O_VALOR_DE_WEBHOOK_SECRET` (sem `WEBHOOK_SECRET` no servidor o webhook responde 503)
 - Eventos: `Conversa criada`, `Conversa atualizada`, `Status da conversa alterado`
 
 O webhook deixa a atualização instantânea, mas **soma requisições**. Com o sync de 5 minutos o painel já atende bem — só ative se a atualização imediata for mesmo necessária.
@@ -176,7 +176,7 @@ O `next.config.ts` já usa `output: 'standalone'`.
 
 **A venda é o rótulo `venda_lançada`, não o campo `Valor Faturado`.** O valor é preenchido também em orçamento que não fechou — na conferência, 741 conversas tinham valor sem estar na planilha de vendas, contra 2 que estavam. Contar por valor inflava o faturamento em cerca de 2×. O valor diz *quanto* a venda rendeu; o rótulo diz *se* ela existiu. Os orçamentos aparecem num alerta próprio, fora do faturamento.
 
-**A unidade é a venda, não a conversa.** Foi a falha que mais custou. A fonte Chatwoot somava `conversations.value` — um valor por conversa —, mas 1.556 das 5.261 conversas da planilha têm mais de uma venda: o cliente reservou de novo no mesmo atendimento, e o atributo do Chatwoot guarda só um desses valores. No acumulado de 12 meses o painel perdia R$ 6,5 milhões (−33%); na janela de 30 dias ele *sobrava* 11,7%, porque jogava o valor inteiro da conversa na data de uma única venda. Hoje tudo passa pela visão `vendas` (`src/lib/db.ts`): uma linha por venda, vinda da planilha, mais a venda já marcada no Chatwoot que a planilha ainda não registrou. As duas abas fecham no centavo, e a diferença entre elas é exatamente essa cauda, declarada num alerta.
+**A unidade é a venda, não a conversa.** Foi a falha que mais custou. A fonte Chatwoot somava `conversations.value` — um valor por conversa —, mas boa parte das conversas da planilha tem mais de uma venda: o cliente reservou de novo no mesmo atendimento, e o atributo do Chatwoot guarda só um desses valores. No acumulado de 12 meses o painel perdia cerca de um terço do faturamento; na janela de 30 dias ele *sobrava*, porque jogava o valor inteiro da conversa na data de uma única venda. Hoje tudo passa pela visão `vendas` (`src/lib/db.ts`): uma linha por venda, vinda da planilha, mais a venda já marcada no Chatwoot que a planilha ainda não registrou. As duas abas fecham no centavo, e a diferença entre elas é exatamente essa cauda, declarada num alerta.
 
 **A atribuição combina duas fontes.** O `assignee` do Chatwoot fica vazio em 72% do valor vendido, mas a planilha sabe quem foi em ~81% desses casos. O painel usa `COALESCE(assignee do Chatwoot, atendente da planilha)`, casando por ID de conversa. O balde *Sem atendente* continua no ranking de propósito, para o que sobra ficar visível — e, quando um mês inteiro está furado, o painel diz qual.
 

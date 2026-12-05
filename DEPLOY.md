@@ -63,7 +63,7 @@ Os valores padrão já são esses — só mexa se quiser outro texto.
 
 ## 5. Subir o banco para o volume
 
-Na sua máquina o arquivo está em `chatwoot-bi/data/chatwoot-bi.db.gz` (**7,2 MB** compactado, 21 MB abertos) — 93.239 conversas, 246 dias de histórico.
+Na sua máquina o arquivo está em `chatwoot-bi/data/chatwoot-bi.db.gz` (**7,2 MB** compactado, 21 MB abertos).
 
 Faça o primeiro deploy, deixe o container subir, e então envie o arquivo. Pelo terminal da VPS:
 
@@ -85,7 +85,7 @@ O EasyPanel mostra o caminho real do volume no host. Se preferir, o painel dele 
 
 ## 6. Levar os usuários
 
-O usuário **`admin@rededossonhos.com.br`** já está criado e testado aqui na sua máquina, em `config/usuarios.json`. O arquivo guarda só o hash scrypt — a senha em texto não existe em lugar nenhum.
+O usuário administrador já está criado e testado aqui na sua máquina, em `config/usuarios.json`. O arquivo guarda só o hash scrypt — a senha em texto não existe em lugar nenhum.
 
 Envie esse arquivo junto com o banco, para dentro do volume:
 
@@ -96,7 +96,7 @@ Envie esse arquivo junto com o banco, para dentro do volume:
 Como alternativa, crie direto no terminal do container:
 
 ```bash
-node scripts/usuario.mjs admin@rededossonhos.com.br SuaSenhaAqui
+node scripts/usuario.mjs SEU_USUARIO 'uma senha longa e única'
 ```
 
 Use o mesmo comando para cada pessoa da equipe, ou para trocar uma senha. Como fica dentro do volume, sobrevive aos deploys.
@@ -107,7 +107,7 @@ Use o mesmo comando para cada pessoa da equipe, ou para trocar uma senha. Como f
 
 ## 7. Domínio e HTTPS
 
-Aponte um subdomínio (ex.: `painel.rededossonhos.com.br`) e ative o certificado no EasyPanel.
+Aponte um subdomínio (ex.: `painel.seudominio.com.br`) e ative o certificado no EasyPanel.
 
 O HTTPS **é necessário**: o cookie de sessão usa `secure` em produção e o navegador não o envia por HTTP. Sem certificado, o login entra em laço — loga e volta para a tela de login.
 
@@ -116,8 +116,8 @@ O HTTPS **é necessário**: o cookie de sessão usa `secure` em produção e o n
 ## Conferir se subiu bem
 
 ```bash
-curl -I https://painel.rededossonhos.com.br/          # 307 para /login
-curl -s https://painel.rededossonhos.com.br/api/metrics   # {"erro":"nao autenticado"}
+curl -I https://SEU-PAINEL/          # 307 para /login
+curl -s https://SEU-PAINEL/api/metrics   # {"erro":"nao autenticado"}
 ```
 
 Nos logs do container, na primeira subida:

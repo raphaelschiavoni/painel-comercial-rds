@@ -2,10 +2,11 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { COOKIE, verificar } from './lib/sessao'
 
 // Tudo passa por aqui menos os arquivos estaticos e a propria tela de login.
-// O `.*\..*` cobre qualquer arquivo com extensao (imagens, icones, fontes):
-// listar um a um ja quebrou quando entrou a segunda versao do logotipo.
+// Fica de fora so o que TERMINA em extensao de arquivo estatico. Antes saia
+// qualquer caminho com ponto, o que deixaria sem login uma rota futura como
+// /api/exportar.csv.
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|.*\\..*).*)'],
+  matcher: ['/((?!_next/static|_next/image|.*\\.(?:png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|txt|xml|webmanifest)$).*)'],
 }
 
 // O webhook do Chatwoot nao tem cookie: ele se autentica pelo proprio segredo.

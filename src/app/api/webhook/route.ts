@@ -1,4 +1,5 @@
 import '@/lib/boot'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { env } from '@/lib/env'
 import { publish } from '@/lib/bus'
@@ -36,8 +37,22 @@ function agendarSync() {
   }, espera)
 }
 
+// Compara os hashes: tamanho fixo e tempo constante, sem vazar o comprimento.
+function igual(a: string, b: string): boolean {
+  const h = (t: string) => createHash('sha256').update(t).digest()
+  return timingSafeEqual(h(a), h(b))
+}
+
 export async function POST(req: NextRequest) {
-  if (env.webhookSecret && req.nextUrl.searchParams.get('secret') !== env.webhookSecret) {
+  // Sem segredo configurado o webhook fica FECHADO: aberto, qualquer um
+  // dispararia sincronizacao contra o Chatwoot.
+  if (!env.webhookSecret) {
+    return NextResponse.json({ erro: 'webhook desligado: WEBHOOK_SECRET nao configurado' }, { status: 503 })
+  }
+  // O cabecalho e o caminho recomendado (nao fica em log de proxy). A query
+  // string continua valendo para webhooks ja cadastrados no Chatwoot.
+  const recebido = req.headers.get('x-webhook-secret') ?? req.nextUrl.searchParams.get('secret') ?? ''
+  if (!igual(recebido, env.webhookSecret)) {
     return NextResponse.json({ erro: 'segredo invalido' }, { status: 401 })
   }
 

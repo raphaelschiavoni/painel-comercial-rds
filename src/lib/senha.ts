@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { env } from './env'
 
@@ -21,12 +21,19 @@ export function gerarHash(senha: string): string {
   return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`
 }
 
-export function conferirSenha(senha: string, guardado: string): boolean {
+/** scrypt fora do laco de eventos: uma rajada de logins nao trava o painel. */
+function derivar(senha: string, salt: Buffer, tam: number): Promise<Buffer> {
+  return new Promise((ok, falha) => {
+    scrypt(senha, salt, tam, { N }, (erro, chave) => (erro ? falha(erro) : ok(chave)))
+  })
+}
+
+export async function conferirSenha(senha: string, guardado: string): Promise<boolean> {
   const [algo, saltHex, hashHex] = String(guardado ?? '').split('$')
   if (algo !== 'scrypt' || !saltHex || !hashHex) return false
   try {
     const esperado = Buffer.from(hashHex, 'hex')
-    const obtido = scryptSync(senha, Buffer.from(saltHex, 'hex'), esperado.length, { N })
+    const obtido = await derivar(senha, Buffer.from(saltHex, 'hex'), esperado.length)
     // Comparacao em tempo constante: senha errada nao pode "demorar diferente".
     return esperado.length === obtido.length && timingSafeEqual(esperado, obtido)
   } catch {
@@ -58,13 +65,13 @@ export function lerUsuarios(): Usuarios {
  * isso, "usuario inexistente" responderia mais rapido que "senha errada" e
  * daria para enumerar quem tem conta.
  */
-export function autenticar(usuario: string, senha: string): string | null {
+export async function autenticar(usuario: string, senha: string): Promise<string | null> {
   const nome = String(usuario ?? '').trim().toLowerCase()
   const usuarios = lerUsuarios()
   const guardado = usuarios[nome]
   if (!guardado) {
-    conferirSenha(senha, `scrypt$${'00'.repeat(16)}$${'00'.repeat(TAM)}`)
+    await conferirSenha(senha, `scrypt${'00'.repeat(16)}${'00'.repeat(TAM)}`)
     return null
   }
-  return conferirSenha(senha, guardado) ? nome : null
+  return (await conferirSenha(senha, guardado)) ? nome : null
 }
