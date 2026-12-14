@@ -24,6 +24,12 @@ export const env = {
   webhookSecret: process.env.WEBHOOK_SECRET ?? '',
   sheetId: process.env.SHEET_ID ?? '',
   sheetInterval: Number(process.env.SHEET_INTERVAL ?? 900),
+  // Planilha da venda online (Omnibees). E outro arquivo, com outro formato:
+  // matriz de mes x hotel em vez de uma linha por venda.
+  sheetOnlineId: process.env.SHEET_ONLINE_ID ?? '',
+  // A aba e achada pelo texto da primeira celula, nao pelo gid: gid muda
+  // quando alguem recria a aba, o titulo nao. Ver online.ts/acharAba.
+  sheetOnlineAba: process.env.SHEET_ONLINE_ABA ?? 'Omnibees',
   limiteSuspeito: Number(process.env.LIMITE_VALOR_SUSPEITO ?? 300000),
 }
 

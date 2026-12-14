@@ -5,7 +5,15 @@ import { TimeSeries } from '@/components/TimeSeries'
 import { Icone, type NomeIcone } from '@/components/Icone'
 import { brl, brl2, hora as fmtHora, num, pct, quando as fmtQuando } from '@/lib/format'
 
-type Fonte = 'planilha' | 'chatwoot'
+/**
+ * De onde vem o faturamento da tela.
+ *
+ *   planilha -> atendimento humano, uma linha por venda
+ *   chatwoot -> o mesmo, mais a venda recem-marcada que a planilha nao pegou
+ *   online   -> a venda do site (Omnibees), fechada por mes e por hotel
+ *   tudo     -> atendimento + online, o faturamento da rede inteira
+ */
+type Fonte = 'planilha' | 'chatwoot' | 'online' | 'tudo'
 
 interface Dimensao {
   id: number | null; nome: string; faturamento: number; vendas: number
@@ -14,6 +22,9 @@ interface Dimensao {
 
 interface Resposta {
   fonte: Fonte
+  /** Recorte efetivo quando a fonte e mensal: a janela esticada ate meses
+   *  inteiros. Null nas fontes que trabalham por dia. */
+  janelaMeses: { de: string; ate: string } | null
   rotulos: {
     origem: string; dimensao: string; dimensaoSub: string
     secundaria: string | null; secundariaSub: string | null
@@ -36,6 +47,13 @@ interface Resposta {
   leadsMes: { mes: string; leads: number; conversas: number }[]
   /** Quantas vendas do mes tem conversa conhecida: sem isso a taxa mente. */
   cobertura: { mes: string; vendas: number; comConversa: number }[]
+  /** Venda online por mes. Nao tem dia: a Omnibees publica o mes fechado. */
+  online: { mes: string; valor: number }[]
+  /** Venda online por hotel. `vendas` e `ticketMedio` vem zerados porque a
+   *  fonte nao conta reserva - ver metrics-online.ts. */
+  onlineHoteis: Dimensao[]
+  /** A matriz crua mes x hotel, do jeito que a planilha publica. */
+  onlineMesHotel: { mes: string; hotel: string; valor: number }[]
   motivos: { motivo: string; total: number }[]
   vendas: { id: number; contato: string | null; atendente: string | null; canal: string | null; valor: number; reserva: string | null; quando: number | string; status: string | null }[]
   revisar: { id: string; cliente: string | null; atendente: string | null; valor: number; data_venda: string | null; url: string | null }[]
@@ -65,6 +83,28 @@ const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'o
 function mesCurto(s: string): string {
   const [a, m] = s.split('-')
   return `${MESES[Number(m) - 1] ?? m}/${a.slice(2)}`
+}
+
+/**
+ * Todos os meses de um intervalo, inclusive as duas pontas.
+ *
+ * Serve para o mes sem numero publicado ainda aparecer como linha. Um mes que
+ * some da tabela some sem explicacao — e o que costuma faltar e justamente o
+ * mes corrente, que e o que mais se olha.
+ */
+function mesesEntre(de: string, ate: string): string[] {
+  const out: string[] = []
+  let [a, m] = de.split('-').map(Number)
+  // Teto de seguranca: a janela vem do servidor, mas um valor torto nao pode
+  // virar laco infinito dentro do render.
+  for (let i = 0; i < 600; i++) {
+    const chave = `${a}-${String(m).padStart(2, '0')}`
+    out.push(chave)
+    if (chave >= ate) break
+    m++
+    if (m > 12) { m = 1; a++ }
+  }
+  return out
 }
 
 /** aaaa-mm-dd -> dd/mm, para caber dentro da pilula de filtro. */
@@ -149,7 +189,9 @@ export default function Painel() {
     } else {
       p.set('dias', String(dias))
     }
-    if (recorte) p.set(fonte === 'planilha' ? 'equipes' : 'canais', recorte)
+    // Mesma divisao de `porOrigem`, mas pela fonte PEDIDA: a query sai antes
+    // da resposta chegar.
+    if (recorte) p.set(fonte === 'chatwoot' ? 'canais' : 'equipes', recorte)
     return p.toString()
   }, [dias, intervalo, recorte, fonte])
 
@@ -227,6 +269,22 @@ export default function Painel() {
   const k = dados?.kpis
   const r = dados?.rotulos
   const planilha = dados?.fonte === 'planilha'
+  const soOnline = dados?.fonte === 'online'
+  const tudo = dados?.fonte === 'tudo'
+  /** Fonte cujo grao e o mes: a venda online nao existe por dia. */
+  const mensal = soOnline || tudo
+  /** Onde o atendente, a venda e a conversa existem como numero. */
+  const temAtendimento = !soOnline
+  /**
+   * Em que dimensao o recorte lateral corta.
+   *
+   * Tudo que sai da planilha de vendas - inclusive "tudo junto" - corta por
+   * ORIGEM do atendimento (RelayOn ou Rede dos Sonhos), que e um nome. So a
+   * fonte Chatwoot corta por CANAL, que e um id de caixa de entrada. Trocar
+   * um pelo outro manda o nome onde o servidor espera id e o filtro nao
+   * encontra nada.
+   */
+  const porOrigem = dados?.fonte !== 'chatwoot'
 
   const comVenda = dados?.atendentes.filter((a) => a.nome !== 'Sem atendente' && a.vendas > 0).length ?? 0
 
@@ -252,14 +310,28 @@ export default function Painel() {
     // com 9 leads e nenhuma venda, que virava uma barra de 0% no grafico.
     const ini = intervalo ? intervalo.de : iso(new Date(Date.now() - dias * 86400000))
     const fim = intervalo ? intervalo.ate : hoje
-    const dentro = (m: string) => m >= ini.slice(0, 7) && m <= fim.slice(0, 7)
+    // Nas fontes mensais quem define o recorte e o servidor, que esticou a
+    // janela ate meses inteiros. Aplicar o recorte do cliente por cima
+    // cortaria justamente os meses das pontas que ele acabou de incluir.
+    const jm = dados?.janelaMeses
+    const dentro = jm
+      ? (m: string) => m >= jm.de && m <= jm.ate
+      : (m: string) => m >= ini.slice(0, 7) && m <= fim.slice(0, 7)
 
-    const chaves = new Set([...venda.keys(), ...(dados?.leadsMes ?? []).map((m) => m.mes)])
+    const chaves = new Set([
+      ...venda.keys(),
+      ...(dados?.leadsMes ?? []).map((m) => m.mes),
+      ...(dados?.online ?? []).map((m) => m.mes),
+    ])
+    // Na fonte mensal, todo mes da janela entra — inclusive o que a Omnibees
+    // ainda nao publicou. Ele aparece marcado, em vez de desaparecer.
+    if (jm) for (const m of mesesEntre(jm.de, jm.ate)) chaves.add(m)
     return [...chaves].filter(dentro).sort().map((mes) => {
       const v = venda.get(mes) ?? { vendas: 0, faturamento: 0 }
       const l = dados?.leadsMes.find((m) => m.mes === mes)
       const cob = dados?.cobertura.find((c) => c.mes === mes)
       const leads = l?.leads ?? 0
+      const online = dados?.online.find((m) => m.mes === mes)?.valor ?? 0
       // Sem cobertura informada (aba Chatwoot) a venda E a conversa, entao
       // vale 1. Com cobertura, e a fracao das vendas que tem conversa.
       const cobertura = cob ? (cob.vendas ? cob.comConversa / cob.vendas : 0) : 1
@@ -268,6 +340,8 @@ export default function Painel() {
         leads,
         vendas: v.vendas,
         faturamento: v.faturamento,
+        online,
+        total: v.faturamento + online,
         cobertura,
         // Abaixo de 90% das vendas com conversa conhecida, o denominador esta
         // furado e a divisao produz numero sem sentido — melhor nao exibir.
@@ -283,6 +357,25 @@ export default function Painel() {
   // A taxa do periodo inteiro so vale se o periodo inteiro for medivel: um
   // unico mes sem conversas ja puxa o numero para cima.
   const conversaoConfiavel = meses.length > 0 && mesesRuins.length === 0
+
+  // As duas pernas do faturamento, somadas sempre do mesmo recorte.
+  //
+  // Na fonte so-online o total vem do servidor, que ja somou a janela inteira;
+  // nas outras ele sai dos meses, que o servidor recortou. Somar `dados.online`
+  // cru puxaria mes de fora da janela efetiva.
+  const onlineTotal = soOnline ? (k?.faturamento ?? 0) : meses.reduce((a, m) => a + m.online, 0)
+  const atendimentoTotal = soOnline ? 0 : (k?.faturamento ?? 0)
+  const faturamentoTotal = atendimentoTotal + onlineTotal
+  const mesesComOnline = meses.filter((m) => m.online > 0)
+  const melhorMes = [...mesesComOnline].sort((a, b) => b.online - a.online)[0]
+  const maiorHotel = dados?.onlineHoteis[0]
+
+  /** O recorte que esta valendo de verdade, dito em mes. */
+  const recorteMensal = dados?.janelaMeses
+    ? dados.janelaMeses.de === dados.janelaMeses.ate
+      ? mesCurto(dados.janelaMeses.de)
+      : `${mesCurto(dados.janelaMeses.de)} a ${mesCurto(dados.janelaMeses.ate)}`
+    : ''
 
   // Faturamento e leads nao cabem no mesmo eixo (milhoes contra dezenas),
   // entao viram dois graficos com a mesma grade de dias.
@@ -314,8 +407,66 @@ export default function Painel() {
     [dados],
   )
 
-  /** Os oito indicadores do topo, na ordem em que a diretoria le. */
-  const cartoes: Cartao[] = !k ? [] : planilha
+  /** Colunas da matriz da venda online: um hotel por coluna. */
+  const hoteisOnline = useMemo(
+    () => [...new Set((dados?.onlineMesHotel ?? []).map((r) => r.hotel))].sort(),
+    [dados],
+  )
+
+  /** mes -> hotel -> valor, para desenhar a matriz do jeito que a planilha
+   *  publica. Celula ausente quer dizer "o hotel nao operava nesse mes", que
+   *  nao e a mesma coisa que zero. */
+  const matrizOnline = useMemo(() => {
+    const m = new Map<string, Map<string, number>>()
+    for (const r of dados?.onlineMesHotel ?? []) {
+      const linha = m.get(r.mes) ?? new Map<string, number>()
+      linha.set(r.hotel, (linha.get(r.hotel) ?? 0) + r.valor)
+      m.set(r.mes, linha)
+    }
+    return m
+  }, [dados])
+
+  /** Os indicadores do topo, na ordem em que a diretoria le. */
+  const cartoes: Cartao[] = !k
+    ? []
+    : soOnline
+    ? [
+        { rotulo: 'Faturamento online', valor: brl(onlineTotal), nota: recorteMensal || 'no recorte', cor: 'var(--i-dinheiro)', icone: 'dinheiro',
+          ajuda: 'Soma dos meses de competencia no recorte, direto da planilha da Omnibees. A venda do site nao passa por atendente.' },
+        { rotulo: 'Meses no recorte', valor: num(mesesComOnline.length), nota: 'com faturamento publicado', cor: 'var(--i-reserva)', icone: 'calendario',
+          ajuda: 'A Omnibees publica o mes depois de fechado, entao o mes corrente costuma aparecer so no mes seguinte. Mes sem publicacao nao conta aqui.' },
+        { rotulo: 'Media mensal', valor: brl(mesesComOnline.length ? onlineTotal / mesesComOnline.length : 0), nota: 'por mes publicado', cor: 'var(--i-ticket)', icone: 'grafico',
+          ajuda: 'Faturamento online dividido pelos meses que tem numero publicado - nao pelos meses do calendario.' },
+        { rotulo: 'Melhor mes', valor: melhorMes ? brl(melhorMes.online) : '—', nota: melhorMes ? mesCurto(melhorMes.mes) : 'sem dado no recorte', cor: 'var(--i-vendas)', icone: 'trofeu',
+          ajuda: 'O mes de maior faturamento online dentro do recorte.' },
+        { rotulo: 'Hoteis com venda', valor: num(dados?.onlineHoteis.length ?? 0), nota: 'no recorte', cor: 'var(--i-gente)', icone: 'casa',
+          ajuda: 'Quantas casas da rede tiveram venda online no periodo. O Portal entrou so em outubro de 2025.' },
+        { rotulo: 'Maior hotel', valor: maiorHotel ? pct(onlineTotal ? maiorHotel.faturamento / onlineTotal : 0) : '—', nota: maiorHotel?.nome ?? 'sem dado no recorte', cor: 'var(--i-media)', icone: 'porcento',
+          ajuda: 'Participacao da casa que mais vendeu online no recorte.' },
+      ]
+    : tudo
+    ? [
+        { rotulo: 'Faturamento total', valor: brl(faturamentoTotal), nota: recorteMensal || 'atendimento + online', cor: 'var(--i-dinheiro)', icone: 'dinheiro',
+          ajuda: 'Atendimento humano (planilha de vendas) mais venda online (Omnibees). Conferido: as duas fontes nao se sobrepoem - a aba do Follow da planilha da Omnibees bate ao centavo com a planilha de vendas, e a aba "Total" dela e justamente a soma das duas.' },
+        { rotulo: 'Atendimento', valor: brl(atendimentoTotal), nota: `${num(k.vendas)} vendas fechadas`, cor: 'var(--i-vendas)', icone: 'conversa',
+          ajuda: 'Venda com atendente: a planilha de vendas, uma linha por venda.' },
+        { rotulo: 'Venda online', valor: brl(onlineTotal), nota: `${num(mesesComOnline.length)} mes(es) publicado(s)`, cor: 'var(--i-reserva)', icone: 'casa',
+          ajuda: 'Reserva fechada no site pela Omnibees, sem passar por atendente. Vem fechada por mes - nao existe por dia.' },
+        { rotulo: 'Participacao do online', valor: pct(faturamentoTotal ? onlineTotal / faturamentoTotal : 0), nota: 'do faturamento da rede', cor: 'var(--i-media)', icone: 'porcento',
+          ajuda: 'Quanto do faturamento total entrou sozinho pelo site. E o numero que diz se vale investir mais no motor de reserva ou na equipe.' },
+        { rotulo: 'Ticket medio', valor: brl(k.ticketMedio), nota: 'so do atendimento', cor: 'var(--i-ticket)', icone: 'etiqueta',
+          ajuda: 'So do atendimento. A Omnibees nao informa quantas reservas foram, entao nao da para calcular ticket da venda online.' },
+        { rotulo: 'Leads', valor: num(k.leads), nota: 'pessoas que procuraram', cor: 'var(--i-conversa)', icone: 'gente',
+          ajuda: 'Pessoas distintas que abriram conversa num canal comercial do Chatwoot. Mede a demanda do atendimento; quem reserva direto no site nao abre conversa e nao aparece aqui.' },
+        { rotulo: 'Conversao do atendimento',
+          valor: conversaoConfiavel ? pct(k.taxaConversao) : '—',
+          nota: conversaoConfiavel ? 'vendas sobre leads' : 'periodo sem conversa para parte das vendas',
+          cor: conversaoConfiavel ? 'var(--i-media)' : 'var(--i-falha)', icone: 'porcento',
+          ajuda: 'Vendas de atendimento sobre os leads do mesmo periodo. A venda online fica fora dos dois lados da conta: ela nao tem lead e nao tem atendente.' },
+        { rotulo: 'Meses no recorte', valor: num(meses.length), nota: recorteMensal || 'no recorte', cor: 'var(--i-alerta)', icone: 'calendario',
+          ajuda: 'O recorte cresce ate meses inteiros quando a venda online entra na conta: a Omnibees so publica o mes fechado, e ratear por dia seria numero inventado.' },
+      ]
+    : planilha
     ? [
         { rotulo: 'Faturamento', valor: brl(k.faturamento), nota: `${num(k.vendas)} vendas no periodo`, cor: 'var(--i-dinheiro)', icone: 'dinheiro',
           ajuda: 'Soma do campo Valor da planilha, contando cada venda uma vez.' },
@@ -359,6 +510,21 @@ export default function Painel() {
       ]
 
   const alertas: string[] = []
+  // Mes que a Omnibees ainda nao publicou vem antes de tudo nas fontes que
+  // somam o online: sem esse aviso, o mes corrente parece simplesmente ter
+  // vendido menos, quando na verdade metade do numero ainda nao existe.
+  if (mensal) {
+    const semOnline = meses.filter((m) => m.online === 0)
+    if (semOnline.length > 0) {
+      alertas.push(
+        `A venda online ainda nao foi publicada em ${semOnline.length} mes(es) do recorte ` +
+        `(${semOnline.map((m) => mesCurto(m.mes)).join(', ')}). ` +
+        (tudo
+          ? 'O total desses meses esta so com o atendimento, entao aparece menor do que vai ficar. A Omnibees publica o mes depois de fechado.'
+          : 'A Omnibees publica o mes depois de fechado - o mes corrente costuma sair so no mes seguinte.'),
+      )
+    }
+  }
   // Mes com a coluna Atendente vazia vem primeiro: enquanto isso nao for
   // corrigido na planilha, o ranking daquele mes nao tem como existir.
   if (dados?.lacunas.length) {
@@ -406,11 +572,14 @@ export default function Painel() {
         {/* Simbolo extraido do logotipo oficial; fundo transparente, entao
             assenta igual na trilha escura. */}
         <img src="/logo-rds.png" alt="Rede dos Sonhos" width={34} height={24} className="rail-marca" style={{ height: 24, width: 'auto' }} />
+        {/* So entra o atalho de secao que existe na fonte escolhida: ancora
+            para secao escondida e um clique que nao faz nada. */}
         <a href="#visao" title="Visao geral"><Icone nome="casa" tamanho={19} /></a>
-        <a href="#tempo" title="Faturamento por dia"><Icone nome="grafico" tamanho={19} /></a>
-        <a href="#leads" title="Leads e conversao"><Icone nome="conversa" tamanho={19} /></a>
-        <a href="#ranking" title="Ranking de atendentes"><Icone nome="trofeu" tamanho={19} /></a>
-        <a href="#vendas" title="Ultimas vendas"><Icone nome="lista" tamanho={19} /></a>
+        {temAtendimento && <a href="#tempo" title="Faturamento por dia"><Icone nome="grafico" tamanho={19} /></a>}
+        {mensal && <a href="#online" title="Venda online"><Icone nome="carrinho" tamanho={19} /></a>}
+        {temAtendimento && <a href="#leads" title="Leads e conversao"><Icone nome="conversa" tamanho={19} /></a>}
+        {temAtendimento && <a href="#ranking" title="Ranking de atendentes"><Icone nome="trofeu" tamanho={19} /></a>}
+        {temAtendimento && <a href="#vendas" title="Ultimas vendas"><Icone nome="lista" tamanho={19} /></a>}
         {!!dados?.revisar.length && <a href="#revisar" title="A revisar"><Icone nome="banco" tamanho={19} /></a>}
         <button className="empurra" onClick={trocarTema} title={escuro ? 'Usar tema claro' : 'Usar tema escuro'}>
           <Icone nome={escuro ? 'sol' : 'lua'} tamanho={19} />
@@ -429,7 +598,7 @@ export default function Painel() {
             {atualizando && ' · sincronizando'}
           </span>
           <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--ink-muted)' }}>
-            {dados ? `${num(dados.banco.total)} ${planilha ? 'vendas na base' : 'conversas na base'}` : ''}
+            {dados ? `${num(dados.banco.total)} ${soOnline ? 'linhas de venda online' : tudo || planilha ? 'vendas na base' : 'conversas na base'}` : ''}
             {dados?.banco.periodo?.[0] && ` · ${dados.banco.periodo[0]} a ${dados.banco.periodo[1]}`}
           </span>
           <button className="chip so-mobile" style={{ padding: '4px 9px', fontSize: 12 }} onClick={trocarTema} aria-label={escuro ? 'Usar tema claro' : 'Usar tema escuro'}>
@@ -449,8 +618,10 @@ export default function Painel() {
             <span className="filtros-rotulo">Filtros:</span>
 
             <select className="pill" value={fonte} onChange={(e) => trocarFonte(e.target.value as Fonte)} aria-label="Fonte dos numeros">
-              <option value="planilha">Fonte: Planilha</option>
-              <option value="chatwoot">Fonte: Chatwoot</option>
+              <option value="planilha">Fonte: Atendimento (planilha)</option>
+              <option value="chatwoot">Fonte: Atendimento (Chatwoot)</option>
+              <option value="online">Fonte: Venda online (Omnibees)</option>
+              <option value="tudo">Fonte: Tudo junto</option>
             </select>
 
             <select
@@ -473,14 +644,24 @@ export default function Painel() {
               )}
             </select>
 
-            <select className="pill" value={recorte} onChange={(e) => setRecorte(e.target.value)} aria-label={planilha ? 'Origem' : 'Canal'}>
-              <option value="">{planilha ? 'Origem: todas' : 'Canal: todos'}</option>
+            {/*
+              O recorte por origem so existe onde todo o faturamento tem
+              origem. A venda online nao tem: ninguem atendeu. Em "tudo junto",
+              filtrar por RelayOn somaria a venda online INTEIRA a uma fatia do
+              atendimento e o total sairia errado — entao o filtro sai de cena
+              nas duas fontes mensais. Para abrir o atendimento por origem,
+              basta trocar a fonte para Atendimento.
+            */}
+            {(fonte === 'planilha' || fonte === 'chatwoot') && (
+            <select className="pill" value={recorte} onChange={(e) => setRecorte(e.target.value)} aria-label={porOrigem ? 'Origem' : 'Canal'}>
+              <option value="">{porOrigem ? 'Origem: todas' : 'Canal: todos'}</option>
               {dados?.opcoes.canais.map((c) => (
-                <option key={c.id} value={planilha ? c.name : String(c.id)}>
-                  {`${planilha ? 'Origem' : 'Canal'}: ${c.name}`}
+                <option key={c.id} value={porOrigem ? c.name : String(c.id)}>
+                  {`${porOrigem ? 'Origem' : 'Canal'}: ${c.name}`}
                 </option>
               ))}
             </select>
+            )}
 
             <button className="pill vazada" data-on={calendario} onClick={alternarCalendario} title="Escolher as datas de inicio e fim">
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -493,6 +674,18 @@ export default function Painel() {
             </button>
 
             <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>por {r?.dataCampo}</span>
+
+            {/* O recorte mensal nao e o que a pessoa escolheu: e o que da para
+                medir. Dizer isso aqui evita ler "7 dias" e ver o mes inteiro. */}
+            {mensal && recorteMensal && (
+              <span
+                className="chip"
+                style={{ padding: '3px 10px', fontSize: 11.5 }}
+                title="A venda online so existe fechada por mes. O recorte cresce ate as bordas dos meses que a sua janela encosta, nos dois lados da conta, para nao comparar mes inteiro com meio mes."
+              >
+                recorte: {recorteMensal}
+              </span>
+            )}
           </section>
 
           {calendario && (
@@ -549,11 +742,19 @@ export default function Painel() {
             {!cartoes.length && <div className="kpi-card"><span className="kpi-cap">Carregando…</span></div>}
           </section>
 
+          {/* A venda online nao tem dia: a Omnibees publica o mes fechado.
+              Entao esta secao some na fonte so-online em vez de desenhar uma
+              linha reta no zero. Em "tudo junto" ela fica, dizendo em voz alta
+              que cobre so o atendimento. */}
+          {temAtendimento && (
           <section id="tempo" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)', gap: 13, marginBottom: 16 }} className="grid-2">
             <div className="card">
               <div className="card-head">
                 <h2 className="card-title">Faturamento por dia</h2>
-                <p className="card-sub">por {r?.dataCampo ?? 'dia'} · faixa cinza = fim de semana</p>
+                <p className="card-sub">
+                  por {r?.dataCampo === 'mes de competencia' ? 'data da venda' : (r?.dataCampo ?? 'dia')} · faixa cinza = fim de semana
+                  {tudo && ' · so o atendimento: a venda online nao tem dia'}
+                </p>
               </div>
               <TimeSeries dados={serieFaturamento} id="fat" rotulo="Faturamento por dia" />
             </div>
@@ -566,7 +767,78 @@ export default function Painel() {
               <BarList larguraRotulo={132} formatar={brl} itens={dimItens(dados?.canais)} />
             </div>
           </section>
+          )}
 
+          {/* ================= venda online ================= */}
+          {mensal && (
+          <section id="online" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)', gap: 13, marginBottom: 16 }} className="grid-2">
+            <div className="card">
+              <div className="card-head">
+                <h2 className="card-title">Venda online por mes</h2>
+                <p className="card-sub">
+                  reserva fechada no site, pelo mes de competencia
+                  {tudo && ' · a barra mede so o online; o total do mes esta na tabela abaixo'}
+                </p>
+              </div>
+              <BarList
+                larguraRotulo={74}
+                cor="var(--i-reserva)"
+                formatar={brl}
+                vazio="Nenhum mes do recorte tem faturamento online publicado. A Omnibees so publica o mes depois de fechado."
+                itens={mesesComOnline.map((m) => ({
+                  chave: m.mes,
+                  rotulo: mesCurto(m.mes),
+                  valor: m.online,
+                  // So faz sentido quando existe a outra perna para comparar:
+                  // na fonte so-online o online E o total, e todo mes marcaria
+                  // 100%.
+                  detalhe: tudo && m.total ? pct(m.online / m.total) : undefined,
+                  dica: (
+                    <>
+                      <div><b>{mesCurto(m.mes)}</b> · {brl2(m.online)} online</div>
+                      {!soOnline && <div>{brl2(m.faturamento)} no atendimento · {brl2(m.total)} no total</div>}
+                      {!soOnline && m.total > 0 && (
+                        <div className="muted">{pct(m.online / m.total)} do mes entrou pelo site</div>
+                      )}
+                    </>
+                  ),
+                }))}
+              />
+            </div>
+
+            <div className="card">
+              <div className="card-head">
+                <h2 className="card-title">Venda online por hotel</h2>
+                <p className="card-sub">soma do recorte · a Omnibees nao informa quantas reservas foram</p>
+              </div>
+              <BarList
+                larguraRotulo={132}
+                cor="var(--i-reserva)"
+                formatar={brl}
+                vazio="Sem venda online no recorte."
+                itens={(dados?.onlineHoteis ?? []).map((h) => ({
+                  chave: h.nome,
+                  rotulo: h.nome,
+                  valor: h.faturamento,
+                  // Sem contagem de reserva, o detalhe util e a participacao.
+                  detalhe: onlineTotal ? pct(h.faturamento / onlineTotal) : undefined,
+                  dica: (
+                    <>
+                      <div><b>{h.nome}</b></div>
+                      <div>{brl2(h.faturamento)}</div>
+                      <div className="muted">{onlineTotal ? pct(h.faturamento / onlineTotal) : '—'} da venda online do recorte</div>
+                    </>
+                  ),
+                }))}
+              />
+            </div>
+          </section>
+          )}
+
+          {/* Lead e conversao sao do funil de atendimento. Quem reserva
+              direto no site nunca abre conversa, entao nao existe lead da
+              venda online para cruzar. */}
+          {temAtendimento && (
           <section id="leads" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)', gap: 13, marginBottom: 16 }} className="grid-2">
             <div className="card">
               <div className="card-head">
@@ -605,7 +877,9 @@ export default function Painel() {
               />
             </div>
           </section>
+          )}
 
+          {!mensal && (
           <section id="mes" className="card" style={{ marginBottom: 16 }}>
             <div className="card-head">
               <h2 className="card-title">Demanda e conversao por mes</h2>
@@ -657,11 +931,149 @@ export default function Painel() {
               </table>
             </div>
           </section>
+          )}
 
+          {/* ===== tudo junto: as duas pernas lado a lado, mes a mes ===== */}
+          {tudo && (
+          <section id="mes" className="card" style={{ marginBottom: 16 }}>
+            <div className="card-head">
+              <h2 className="card-title">Atendimento x venda online, mes a mes</h2>
+              <p className="card-sub">
+                as duas fontes somam sem se sobrepor · a conversao olha so o atendimento, porque
+                a venda online nao tem lead nem atendente · &ldquo;cobertura&rdquo; e quanto das vendas
+                de atendimento do mes tem a conversa no banco
+              </p>
+            </div>
+            <div className="scroll-x">
+              <table className="dt">
+                <thead>
+                  <tr>
+                    <th>Mes</th>
+                    <th className="num">Atendimento</th>
+                    <th className="num">Venda online</th>
+                    <th className="num">Total</th>
+                    <th className="num">% online</th>
+                    <th className="num">Leads</th>
+                    <th className="num">Conversao</th>
+                    <th className="num">Cobertura</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {meses.map((m) => (
+                    <tr key={m.mes}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{mesCurto(m.mes)}</td>
+                      <td className="num">{brl(m.faturamento)}</td>
+                      <td className="num" style={{ color: m.online ? undefined : 'var(--ink-muted)' }}>
+                        {m.online
+                          ? brl(m.online)
+                          : <span title="A Omnibees ainda nao publicou este mes. Costuma sair depois do mes fechado.">nao publicado</span>}
+                      </td>
+                      <td className="num"><b>{brl(m.total)}</b></td>
+                      <td className="num">{m.total ? pct(m.online / m.total) : '-'}</td>
+                      <td className="num">{num(m.leads)}</td>
+                      <td className="num" style={{ color: m.medivel ? undefined : 'var(--ink-muted)' }}>
+                        {m.medivel
+                          ? pct(m.conversao)
+                          : <span title="Parte das vendas de atendimento deste mes nao tem conversa no Chatwoot, entao faltam leads no denominador.">sem base</span>}
+                      </td>
+                      <td className="num" style={{ color: m.medivel ? 'var(--good-text)' : 'var(--critical)' }}>
+                        {pct(m.cobertura)}
+                      </td>
+                    </tr>
+                  ))}
+                  {!meses.length && (
+                    <tr><td colSpan={8} style={{ color: 'var(--ink-muted)' }}>Sem dados no recorte.</td></tr>
+                  )}
+                </tbody>
+                {meses.length > 0 && (
+                  <tfoot>
+                    <tr>
+                      <th>Total</th>
+                      <th className="num">{brl(atendimentoTotal)}</th>
+                      <th className="num">{brl(onlineTotal)}</th>
+                      <th className="num">{brl(faturamentoTotal)}</th>
+                      <th className="num">{faturamentoTotal ? pct(onlineTotal / faturamentoTotal) : '-'}</th>
+                      <th className="num">{num(k?.leads ?? 0)}</th>
+                      <th className="num">{conversaoConfiavel ? pct(k?.taxaConversao ?? 0) : '—'}</th>
+                      <th />
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </section>
+          )}
+
+          {/* ===== so online: a matriz como a planilha publica ===== */}
+          {soOnline && (
+          <section id="mes" className="card" style={{ marginBottom: 16 }}>
+            <div className="card-head">
+              <h2 className="card-title">Venda online por mes e hotel</h2>
+              <p className="card-sub">
+                celula vazia = hotel sem operacao naquele mes, que nao e o mesmo que zero ·
+                o Portal entrou em outubro de 2025
+              </p>
+            </div>
+            <div className="scroll-x">
+              <table className="dt">
+                <thead>
+                  <tr>
+                    <th>Mes</th>
+                    {hoteisOnline.map((h) => <th key={h} className="num">{h}</th>)}
+                    <th className="num">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {meses.map((m) => (
+                    <tr key={m.mes}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{mesCurto(m.mes)}</td>
+                      {hoteisOnline.map((h) => {
+                        const v = matrizOnline.get(m.mes)?.get(h)
+                        return (
+                          <td key={h} className="num" style={{ color: v === undefined ? 'var(--ink-muted)' : undefined }}>
+                            {v === undefined ? '-' : brl(v)}
+                          </td>
+                        )
+                      })}
+                      <td className="num">
+                        {matrizOnline.has(m.mes)
+                          ? <b>{brl(m.online)}</b>
+                          : <span style={{ color: 'var(--ink-muted)' }} title="A Omnibees ainda nao publicou este mes.">nao publicado</span>}
+                      </td>
+                    </tr>
+                  ))}
+                  {!meses.length && (
+                    <tr><td colSpan={hoteisOnline.length + 2} style={{ color: 'var(--ink-muted)' }}>Sem venda online no recorte.</td></tr>
+                  )}
+                </tbody>
+                {meses.length > 0 && (
+                  <tfoot>
+                    <tr>
+                      <th>Total</th>
+                      {hoteisOnline.map((h) => (
+                        <th key={h} className="num">
+                          {brl(dados?.onlineHoteis.find((x) => x.nome === h)?.faturamento ?? 0)}
+                        </th>
+                      ))}
+                      <th className="num">{brl(onlineTotal)}</th>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </section>
+          )}
+
+          {/* A venda online nao tem atendente, entao nao existe ranking dela.
+              Em "tudo junto" o ranking continua, cobrindo so o atendimento. */}
+          {temAtendimento && (
           <section id="ranking" className="card" style={{ marginBottom: 16 }}>
             <div className="card-head">
               <h2 className="card-title">Ranking de atendentes</h2>
-              <p className="card-sub">por faturamento · &ldquo;Sem atendente&rdquo; mede o que escapa da atribuicao</p>
+              <p className="card-sub">
+                por faturamento · &ldquo;Sem atendente&rdquo; mede o que escapa da atribuicao
+                {tudo && ` · so o atendimento, ${brl(onlineTotal)} de venda online ficam fora deste ranking`}
+              </p>
             </div>
 
             <BarList
@@ -692,7 +1104,7 @@ export default function Painel() {
                 <thead>
                   <tr>
                     <th>Atendente</th>
-                    {planilha && <th>Origem</th>}
+                    {porOrigem && <th>Origem</th>}
                     <th className="num">Faturamento</th>
                     <th className="num">Vendas</th>
                     <th className="num">Ticket medio</th>
@@ -717,7 +1129,7 @@ export default function Painel() {
                           </span>
                         )}
                       </td>
-                      {planilha && <td style={{ color: 'var(--ink-2)' }}>{a.equipe ?? '-'}</td>}
+                      {porOrigem && <td style={{ color: 'var(--ink-2)' }}>{a.equipe ?? '-'}</td>}
                       <td className="num">{brl2(a.faturamento)}</td>
                       <td className="num">{num(a.vendas)}</td>
                       <td className="num">{brl(a.ticketMedio)}</td>
@@ -726,12 +1138,13 @@ export default function Painel() {
                     </tr>
                   ))}
                   {!dados?.atendentes.length && (
-                    <tr><td colSpan={planilha ? 7 : 6} style={{ color: 'var(--ink-muted)' }}>Sem dados no periodo.</td></tr>
+                    <tr><td colSpan={porOrigem ? 7 : 6} style={{ color: 'var(--ink-muted)' }}>Sem dados no periodo.</td></tr>
                   )}
                 </tbody>
               </table>
             </div>
           </section>
+          )}
 
           {!!dados?.hoteis.length && (
             <section className="card" style={{ marginBottom: 16 }}>
@@ -743,6 +1156,9 @@ export default function Painel() {
             </section>
           )}
 
+          {/* Nao existe "ultima venda online": a Omnibees entrega o mes
+              somado, nao a reserva. */}
+          {temAtendimento && (
           <section id="vendas" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.55fr)', gap: 13, marginBottom: 16 }} className="grid-2">
             <div className="card">
               <div className="card-head">
@@ -768,7 +1184,7 @@ export default function Painel() {
                   <thead>
                     <tr>
                       <th>Quando</th><th>Cliente</th><th>Atendente</th>
-                      <th>{planilha ? 'Equipe' : 'Canal'}</th>
+                      <th>{porOrigem ? 'Origem' : 'Canal'}</th>
                       <th className="num">Valor</th><th>Reserva</th>
                     </tr>
                   </thead>
@@ -791,6 +1207,7 @@ export default function Painel() {
               </div>
             </div>
           </section>
+          )}
 
           {!!dados?.revisar.length && (
             <section id="revisar" className="card">

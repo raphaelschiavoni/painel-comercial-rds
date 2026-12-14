@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { env } from './env'
-import { norm } from './parse'
+import { norm, tituloPt } from './parse'
 import { logSync, setMeta, substituirVendasPlanilha, type SheetSaleRow } from './db'
 
 /**
@@ -94,21 +94,6 @@ export function dataISO(s: string): string | null {
 function dinheiro(s: string): number {
   const n = Number(String(s ?? '').replace(/[^\d,.-]/g, '').replace(/\./g, '').replace(',', '.'))
   return Number.isFinite(n) ? n : 0
-}
-
-const MINUSCULAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e'])
-
-/**
- * A planilha grava a mesma equipe com capitalizacoes diferentes
- * ("Campo Dos Sonhos" e "campo dos sonhos"), o que partiria o grafico em dois.
- * Normalizamos para uma forma canonica antes de agrupar.
- */
-function tituloPt(s: string): string {
-  return s
-    .toLowerCase()
-    .split(/\s+/)
-    .map((p, i) => (i > 0 && MINUSCULAS.has(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)))
-    .join(' ')
 }
 
 /**

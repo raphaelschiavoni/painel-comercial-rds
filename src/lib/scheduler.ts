@@ -2,6 +2,7 @@ import { env } from './env'
 import { publish } from './bus'
 import { needsBackfill, runBackfill, syncIncremental, syncReferenceData } from './sync'
 import { importarPlanilha } from './sheet'
+import { importarVendaOnline } from './online'
 import { reconstruirIdentidades } from './identidade'
 
 const g = globalThis as unknown as { __cwbi_sched?: boolean }
@@ -26,6 +27,26 @@ export function startScheduler() {
         try { await importarPlanilha(); reconstruirIdentidades(); publish('planilha') }
         catch (e) { console.error('[chatwoot-bi] reimport da planilha falhou:', e instanceof Error ? e.message : e) }
       }, Math.max(300, env.sheetInterval) * 1000)
+    })()
+  }
+
+  // A venda online tambem e independente: outra planilha, outro ritmo de
+  // publicacao (o mes so fecha depois de virado). Importa junto com a de
+  // vendas para o painel nunca ficar com uma fonte velha ao lado de outra
+  // fresca, o que faria a participacao do online saltar sem motivo.
+  if (env.sheetOnlineId) {
+    void (async () => {
+      const importar = async (quando: string) => {
+        try {
+          const r = await importarVendaOnline()
+          console.log(`[chatwoot-bi] venda online ${quando}: ${r.meses} meses em ${r.hoteis} hoteis (${r.primeiro} a ${r.ultimo}).`)
+          publish('venda-online')
+        } catch (e) {
+          console.error(`[chatwoot-bi] import da venda online falhou (${quando}):`, e instanceof Error ? e.message : e)
+        }
+      }
+      await importar('importada')
+      setInterval(() => void importar('reimportada'), Math.max(300, env.sheetInterval) * 1000)
     })()
   }
 

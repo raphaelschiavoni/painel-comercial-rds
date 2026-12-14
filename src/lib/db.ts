@@ -64,6 +64,22 @@ function migrate(d: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS idx_sale_equipe ON sheet_sales(equipe);
     CREATE INDEX IF NOT EXISTS idx_sale_conv   ON sheet_sales(conversation_id);
 
+    -- ===================================================================
+    -- vendas_online: faturamento da Omnibees, o motor de reserva do site.
+    --
+    -- O grao aqui e o MES, nao a venda: a planilha da Omnibees publica um
+    -- total por hotel por mes, sem linha de venda, sem atendente e sem
+    -- contagem de reservas. Entao nao da para dividir por dia nem montar
+    -- ranking a partir dela, e o painel nao finge que da.
+    -- ===================================================================
+    CREATE TABLE IF NOT EXISTS vendas_online (
+      mes   TEXT NOT NULL,          -- aaaa-mm
+      hotel TEXT NOT NULL,
+      valor REAL NOT NULL DEFAULT 0,
+      PRIMARY KEY (mes, hotel)
+    );
+    CREATE INDEX IF NOT EXISTS idx_online_mes ON vendas_online(mes);
+
     CREATE TABLE IF NOT EXISTS agents (
       id INTEGER PRIMARY KEY, name TEXT, email TEXT, thumbnail TEXT, role TEXT
     );
@@ -343,6 +359,32 @@ export function substituirVendasPlanilha(rows: SheetSaleRow[]) {
         r.atendente, r.equipe, r.labels, r.valor, r.reserva, r.url, r.suspeita,
       )
     }
+    d.exec('COMMIT')
+  } catch (e) {
+    d.exec('ROLLBACK')
+    throw e
+  }
+}
+
+export interface VendaOnlineRow {
+  mes: string
+  hotel: string
+  valor: number
+}
+
+/**
+ * Troca o conteudo inteiro da venda online de uma vez.
+ *
+ * Mesmo criterio da planilha de vendas: a planilha e a verdade, entao um mes
+ * corrigido na origem corrige aqui no import seguinte, sem remendo.
+ */
+export function substituirVendasOnline(rows: VendaOnlineRow[]) {
+  const d = db()
+  const stmt = d.prepare('INSERT INTO vendas_online (mes, hotel, valor) VALUES (?,?,?)')
+  d.exec('BEGIN')
+  try {
+    d.exec('DELETE FROM vendas_online')
+    for (const r of rows) stmt.run(r.mes, r.hotel, r.valor)
     d.exec('COMMIT')
   } catch (e) {
     d.exec('ROLLBACK')

@@ -237,6 +237,16 @@ table.dt tr:last-child td { border-bottom: none; }
 table.dt .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.dt tbody tr:hover td { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 
+/* Linha de total. Herda o <th>, que e versalete miudo e apagado — bom para
+   cabecalho, ruim para o numero que fecha a conta. Aqui ela volta a ter o
+   tamanho e a cor do corpo, com um filete em cima para separar. */
+table.dt tfoot th {
+  text-transform: none; letter-spacing: 0; font-size: 13px;
+  color: var(--ink); font-weight: 650;
+  padding: 10px 12px 2px 0;
+  border-bottom: none; border-top: 1px solid var(--ring);
+}
+
 /* Medalha de posicao no ranking — o unico lugar onde a ordem importa. */
 .posicao {
   display: inline-grid; place-items: center;

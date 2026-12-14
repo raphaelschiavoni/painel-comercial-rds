@@ -57,3 +57,22 @@ export function toText(raw: unknown): string | null {
   const s = String(raw).trim()
   return s === '' ? null : s
 }
+
+const MINUSCULAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e'])
+
+/**
+ * Grafia canonica de um nome proprio em portugues.
+ *
+ * As planilhas escrevem o mesmo nome de varios jeitos ("Campo Dos Sonhos",
+ * "campo dos sonhos", " Colina dos sonhos") e cada grafia viraria uma barra
+ * separada no grafico. Aqui vale como desempate unico: minuscula nas
+ * preposicoes, maiuscula no resto.
+ */
+export function tituloPt(s: string): string {
+  return String(s ?? '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p, i) => (i > 0 && MINUSCULAS.has(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)))
+    .join(' ')
+}
