@@ -53,10 +53,11 @@ export function janelaMensal(f: Filters): JanelaMensal {
   }
 }
 
+export interface Meses { de: string; ate: string }
+
 export interface MesOnline { mes: string; valor: number }
 
-export function onlinePorMes(f: Filters): MesOnline[] {
-  const { meses } = janelaMensal(f)
+export function onlinePorMes(meses: Meses): MesOnline[] {
   return all<MesOnline>(
     `SELECT mes, COALESCE(SUM(valor), 0) AS valor
        FROM vendas_online WHERE mes >= ? AND mes <= ?
@@ -72,8 +73,7 @@ export function onlinePorMes(f: Filters): MesOnline[] {
  * `vendas` e `conversas` ficam em zero porque a fonte nao tem esse numero, e
  * `ticketMedio` idem. Preencher com qualquer coisa aqui seria fabricar dado.
  */
-export function onlinePorHotel(f: Filters): CanalRow[] {
-  const { meses } = janelaMensal(f)
+export function onlinePorHotel(meses: Meses): CanalRow[] {
   const rows = all<{ hotel: string; valor: number }>(
     `SELECT hotel, COALESCE(SUM(valor), 0) AS valor
        FROM vendas_online WHERE mes >= ? AND mes <= ?
@@ -93,8 +93,7 @@ export function onlinePorHotel(f: Filters): CanalRow[] {
 export interface MesHotelOnline { mes: string; hotel: string; valor: number }
 
 /** Matriz mes x hotel, do jeito que a planilha publica. */
-export function onlinePorMesEHotel(f: Filters): MesHotelOnline[] {
-  const { meses } = janelaMensal(f)
+export function onlinePorMesEHotel(meses: Meses): MesHotelOnline[] {
   return all<MesHotelOnline>(
     `SELECT mes, hotel, valor FROM vendas_online
       WHERE mes >= ? AND mes <= ? ORDER BY mes, hotel`,
@@ -102,8 +101,7 @@ export function onlinePorMesEHotel(f: Filters): MesHotelOnline[] {
   )
 }
 
-export function totalOnline(f: Filters): number {
-  const { meses } = janelaMensal(f)
+export function totalOnline(meses: Meses): number {
   const r = all<{ v: number }>(
     `SELECT COALESCE(SUM(valor), 0) AS v FROM vendas_online WHERE mes >= ? AND mes <= ?`,
     [meses.de, meses.ate],
@@ -121,4 +119,49 @@ export function statusOnline() {
        FROM vendas_online`, [],
   )[0]
   return r ?? { linhas: 0, meses: 0, hoteis: 0, primeiro: null, ultimo: null }
+}
+
+/**
+ * Quantos meses da janela tem faturamento publicado.
+ *
+ * Serve para decidir se a tela teria algo a mostrar. Zero significa que a
+ * pessoa pediu um periodo que a Omnibees ainda nao fechou — tipicamente o mes
+ * corrente, que e justamente o recorte que se escolhe primeiro.
+ */
+export function mesesPublicados(meses: Meses): number {
+  const r = all<{ n: number }>(
+    `SELECT COUNT(DISTINCT mes) AS n FROM vendas_online WHERE mes >= ? AND mes <= ?`,
+    [meses.de, meses.ate],
+  )[0]
+  return r?.n ?? 0
+}
+
+/** O ultimo mes que a Omnibees publicou, ou null se a base esta vazia. */
+export function ultimoMesPublicado(): string | null {
+  const r = all<{ mes: string | null }>('SELECT MAX(mes) AS mes FROM vendas_online', [])[0]
+  return r?.mes ?? null
+}
+
+/**
+ * A janela que a tela vai usar de verdade, e o recuo quando houve.
+ *
+ * A Omnibees publica o mes depois de fechado, entao em dezembro o recorte
+ * "este mes" nao tem numero nenhum. Mostrar oito zeros ali e tecnicamente
+ * correto e, na pratica, uma tela quebrada: quem abre a fonte pela primeira
+ * vez conclui que o painel nao funciona.
+ *
+ * Entao, quando o periodo pedido nao tem NENHUM mes publicado, a janela recua
+ * para o ultimo mes fechado — e o recuo volta junto na resposta, porque a tela
+ * tem a obrigacao de dizer que esta mostrando outro periodo. Recuar calado
+ * seria pior do que a tela vazia.
+ *
+ * O recuo vale so para a fonte so-online. Em "tudo junto" ele seria mentira:
+ * somaria o atendimento de dezembro com a venda online de novembro.
+ */
+export function janelaComRecuo(f: Filters): { meses: Meses; recuoDe: Meses | null } {
+  const { meses } = janelaMensal(f)
+  if (mesesPublicados(meses) > 0) return { meses, recuoDe: null }
+  const ultimo = ultimoMesPublicado()
+  if (!ultimo) return { meses, recuoDe: null }
+  return { meses: { de: ultimo, ate: ultimo }, recuoDe: meses }
 }

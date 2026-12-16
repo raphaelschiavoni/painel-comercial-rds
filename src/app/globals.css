@@ -237,6 +237,14 @@ table.dt tr:last-child td { border-bottom: none; }
 table.dt .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.dt tbody tr:hover td { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 
+/* Pilula que avisa que a tela trocou o periodo pedido. Precisa saltar da
+   barra de filtros: e informacao que muda a leitura de todos os numeros. */
+.chip[data-aviso='true'] {
+  border-color: color-mix(in srgb, var(--i-alerta) 55%, transparent);
+  background: color-mix(in srgb, var(--i-alerta) 13%, var(--surface));
+  color: var(--ink);
+}
+
 /* Linha de total. Herda o <th>, que e versalete miudo e apagado — bom para
    cabecalho, ruim para o numero que fecha a conta. Aqui ela volta a ter o
    tamanho e a cor do corpo, com um filete em cima para separar. */

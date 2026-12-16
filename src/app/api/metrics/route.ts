@@ -10,7 +10,8 @@ import {
   statusPlanilha, ultimasVendasPlanilha,
 } from '@/lib/metrics-sheet'
 import {
-  janelaMensal, onlinePorHotel, onlinePorMes, onlinePorMesEHotel, statusOnline, totalOnline,
+  janelaComRecuo, janelaMensal, onlinePorHotel, onlinePorMes, onlinePorMesEHotel,
+  statusOnline, totalOnline,
 } from '@/lib/metrics-online'
 
 export const runtime = 'nodejs'
@@ -58,15 +59,18 @@ export async function GET(req: NextRequest) {
     // dependem deles em vez de mostrar zero como se fosse medicao.
     // ================================================================
     if (fonte === 'online') {
-      const { meses } = janelaMensal(f)
+      // Periodo sem nenhum mes fechado recua para o ultimo publicado. A tela
+      // diz que recuou — ver janelaComRecuo().
+      const { meses, recuoDe } = janelaComRecuo(f)
       const st = statusOnline()
-      const faturamento = totalOnline(f)
-      const porMes = onlinePorMes(f)
+      const faturamento = totalOnline(meses)
+      const porMes = onlinePorMes(meses)
 
       return NextResponse.json({
         fonte,
         filtros: f,
         janelaMeses: meses,
+        recuoDe,
         rotulos: {
           titulo: 'Venda online',
           origem: 'planilha da Omnibees',
@@ -94,8 +98,8 @@ export async function GET(req: NextRequest) {
         leadsMes: [],
         cobertura: [],
         online: porMes,
-        onlineHoteis: onlinePorHotel(f),
-        onlineMesHotel: onlinePorMesEHotel(f),
+        onlineHoteis: onlinePorHotel(meses),
+        onlineMesHotel: onlinePorMesEHotel(meses),
         motivos: [],
         vendas: [],
         revisar: [],
@@ -114,6 +118,8 @@ export async function GET(req: NextRequest) {
     // meio mes de atendimento inflaria a participacao do online.
     // ================================================================
     if (fonte === 'tudo') {
+      // Sem recuo aqui de proposito: somar o atendimento de dezembro com a
+      // venda online de novembro seria mentira.
       const { meses, filtros: fm } = janelaMensal(f)
       const status = statusPlanilha()
       const leads = totalLeads(fm)
@@ -123,6 +129,7 @@ export async function GET(req: NextRequest) {
         fonte,
         filtros: fm,
         janelaMeses: meses,
+        recuoDe: null,
         rotulos: {
           titulo: 'Faturamento da rede',
           origem: 'planilha de vendas + Omnibees',
@@ -142,9 +149,9 @@ export async function GET(req: NextRequest) {
         leadsSerie: leadsPorDia(fm),
         leadsMes: leadsPorMes(fm),
         cobertura: coberturaPorMes(fm),
-        online: onlinePorMes(f),
-        onlineHoteis: onlinePorHotel(f),
-        onlineMesHotel: onlinePorMesEHotel(f),
+        online: onlinePorMes(meses),
+        onlineHoteis: onlinePorHotel(meses),
+        onlineMesHotel: onlinePorMesEHotel(meses),
         motivos: perfisPlanilha(fm),
         vendas: ultimasVendasPlanilha(fm),
         revisar: aRevisar(),
@@ -168,6 +175,7 @@ export async function GET(req: NextRequest) {
         fonte,
         filtros: f,
         janelaMeses: null,
+        recuoDe: null,
         rotulos: {
           titulo: 'Ranking de vendas',
           origem: 'planilha de vendas',
@@ -204,6 +212,7 @@ export async function GET(req: NextRequest) {
       fonte,
       filtros: f,
       janelaMeses: null,
+      recuoDe: null,
       rotulos: {
         titulo: 'Ranking de vendas',
         origem: 'planilha + venda recem-marcada no Chatwoot',

@@ -25,6 +25,9 @@ interface Resposta {
   /** Recorte efetivo quando a fonte e mensal: a janela esticada ate meses
    *  inteiros. Null nas fontes que trabalham por dia. */
   janelaMeses: { de: string; ate: string } | null
+  /** Preenchido quando o periodo pedido nao tinha nenhum mes publicado e a
+   *  janela recuou: guarda o que foi PEDIDO, para a tela avisar. */
+  recuoDe: { de: string; ate: string } | null
   rotulos: {
     origem: string; dimensao: string; dimensaoSub: string
     secundaria: string | null; secundariaSub: string | null
@@ -370,12 +373,14 @@ export default function Painel() {
   const melhorMes = [...mesesComOnline].sort((a, b) => b.online - a.online)[0]
   const maiorHotel = dados?.onlineHoteis[0]
 
+  /** Um intervalo de meses escrito curto: "nov/26" ou "set/26 a dez/26". */
+  const faixaMes = (j: { de: string; ate: string } | null | undefined) =>
+    !j ? '' : j.de === j.ate ? mesCurto(j.de) : `${mesCurto(j.de)} a ${mesCurto(j.ate)}`
+
   /** O recorte que esta valendo de verdade, dito em mes. */
-  const recorteMensal = dados?.janelaMeses
-    ? dados.janelaMeses.de === dados.janelaMeses.ate
-      ? mesCurto(dados.janelaMeses.de)
-      : `${mesCurto(dados.janelaMeses.de)} a ${mesCurto(dados.janelaMeses.ate)}`
-    : ''
+  const recorteMensal = faixaMes(dados?.janelaMeses)
+  /** O que foi pedido, quando a janela teve de recuar. */
+  const recuou = dados?.recuoDe ?? null
 
   // Faturamento e leads nao cabem no mesmo eixo (milhoes contra dezenas),
   // entao viram dois graficos com a mesma grade de dias.
@@ -431,8 +436,12 @@ export default function Painel() {
     ? []
     : soOnline
     ? [
-        { rotulo: 'Faturamento online', valor: brl(onlineTotal), nota: recorteMensal || 'no recorte', cor: 'var(--i-dinheiro)', icone: 'dinheiro',
-          ajuda: 'Soma dos meses de competencia no recorte, direto da planilha da Omnibees. A venda do site nao passa por atendente.' },
+        { rotulo: 'Faturamento online', valor: brl(onlineTotal),
+          nota: recuou ? `${recorteMensal} - ultimo mes fechado` : (recorteMensal || 'no recorte'),
+          cor: 'var(--i-dinheiro)', icone: 'dinheiro',
+          ajuda: recuou
+            ? `A Omnibees ainda nao publicou ${faixaMes(recuou)}, entao este numero e de ${recorteMensal}, o ultimo mes fechado. Ela publica o mes depois de virado.`
+            : 'Soma dos meses de competencia no recorte, direto da planilha da Omnibees. A venda do site nao passa por atendente.' },
         { rotulo: 'Meses no recorte', valor: num(mesesComOnline.length), nota: 'com faturamento publicado', cor: 'var(--i-reserva)', icone: 'calendario',
           ajuda: 'A Omnibees publica o mes depois de fechado, entao o mes corrente costuma aparecer so no mes seguinte. Mes sem publicacao nao conta aqui.' },
         { rotulo: 'Media mensal', valor: brl(mesesComOnline.length ? onlineTotal / mesesComOnline.length : 0), nota: 'por mes publicado', cor: 'var(--i-ticket)', icone: 'grafico',
@@ -513,7 +522,14 @@ export default function Painel() {
   // Mes que a Omnibees ainda nao publicou vem antes de tudo nas fontes que
   // somam o online: sem esse aviso, o mes corrente parece simplesmente ter
   // vendido menos, quando na verdade metade do numero ainda nao existe.
-  if (mensal) {
+  if (recuou) {
+    // Quando a janela recuou, nao ha "mes sem publicacao" para listar: a tela
+    // trocou de periodo, e e ISSO que precisa estar escrito.
+    alertas.push(
+      `Voce pediu ${faixaMes(recuou)}, e a Omnibees ainda nao publicou esse periodo - ela fecha o mes depois de virado. ` +
+      `Para a tela nao ficar so com zeros, os numeros abaixo sao de ${recorteMensal}, o ultimo mes publicado.`,
+    )
+  } else if (mensal) {
     const semOnline = meses.filter((m) => m.online === 0)
     if (semOnline.length > 0) {
       alertas.push(
@@ -680,10 +696,13 @@ export default function Painel() {
             {mensal && recorteMensal && (
               <span
                 className="chip"
+                data-aviso={!!recuou}
                 style={{ padding: '3px 10px', fontSize: 11.5 }}
-                title="A venda online so existe fechada por mes. O recorte cresce ate as bordas dos meses que a sua janela encosta, nos dois lados da conta, para nao comparar mes inteiro com meio mes."
+                title={recuou
+                  ? `Voce pediu ${faixaMes(recuou)}, que a Omnibees ainda nao fechou. Para a tela nao ficar so com zeros, ela esta mostrando o ultimo mes publicado.`
+                  : 'A venda online so existe fechada por mes. O recorte cresce ate as bordas dos meses que a sua janela encosta, nos dois lados da conta, para nao comparar mes inteiro com meio mes.'}
               >
-                recorte: {recorteMensal}
+                recorte: {recorteMensal}{recuou && ' · ultimo fechado'}
               </span>
             )}
           </section>
