@@ -23,7 +23,15 @@ export const env = {
   configDir: (process.env.CONFIG_DIR ?? 'config').replace(/[\/]+$/, ''),
   webhookSecret: process.env.WEBHOOK_SECRET ?? '',
   sheetId: process.env.SHEET_ID ?? '',
-  sheetInterval: Number(process.env.SHEET_INTERVAL ?? 900),
+  // Segundos entre uma releitura da planilha e a seguinte.
+  //
+  // 1800 (30 min), nao 900: a planilha de vendas tem 16 abas e cada ciclo
+  // busca todas, entao 15 em 15 minutos dava ~1.600 requisicoes por dia
+  // saindo do mesmo IP e o Google passou a recusar parte delas com 401. O
+  // ciclo recusado nao atualiza nada e o painel fica com o numero anterior
+  // ate o proximo dar certo. Metade dos ciclos, metade do risco — e uma
+  // planilha de vendas nao muda de minuto em minuto.
+  sheetInterval: Number(process.env.SHEET_INTERVAL ?? 1800),
   // Planilha da venda online (Omnibees). E outro arquivo, com outro formato:
   // matriz de mes x hotel em vez de uma linha por venda.
   sheetOnlineId: process.env.SHEET_ONLINE_ID ?? '',
