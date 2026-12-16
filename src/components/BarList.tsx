@@ -6,6 +6,9 @@ export interface BarItem {
   chave: string | number
   rotulo: string
   valor: number
+  /** Pedaco do valor desenhado em outra cor, encostado na base da barra.
+   *  Serve para a barra dizer o total E a composicao ao mesmo tempo. */
+  parte?: number
   detalhe?: string
   dica?: ReactNode
 }
@@ -18,12 +21,15 @@ export function BarList({
   itens,
   formatar,
   cor = 'var(--series-1)',
+  corParte = 'var(--i-reserva)',
   larguraRotulo = 150,
   vazio = 'Sem dados no periodo.',
 }: {
   itens: BarItem[]
   formatar: (n: number) => string
   cor?: string
+  /** Cor do pedaco `parte`. */
+  corParte?: string
   larguraRotulo?: number
   vazio?: string
 }) {
@@ -59,8 +65,23 @@ export function BarList({
                   background: cor,
                   borderRadius: 4,
                   transition: 'width 320ms cubic-bezier(0.4, 0, 0.2, 1)',
+                  // A barra inteira e o TOTAL; o pedaco mora dentro dela, nao
+                  // ao lado, senao a leitura de "quanto foi o mes" se perde.
+                  position: 'relative',
+                  overflow: 'hidden',
                 }}
-              />
+              >
+                {!!i.parte && i.valor > 0 && (
+                  <span
+                    style={{
+                      position: 'absolute', inset: '0 auto 0 0',
+                      width: `${Math.min(100, (i.parte / i.valor) * 100)}%`,
+                      background: corParte,
+                      transition: 'width 320ms cubic-bezier(0.4, 0, 0.2, 1)',
+                    }}
+                  />
+                )}
+              </div>
             </div>
 
             <span style={{ fontSize: 13, fontVariantNumeric: 'tabular-nums', color: 'var(--ink)', minWidth: 84, textAlign: 'right' }}>

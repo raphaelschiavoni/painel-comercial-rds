@@ -165,6 +165,7 @@ export default function Painel() {
   const [de, setDe] = useState('')
   const [ate, setAte] = useState('')
   const [recorte, setRecorte] = useState('')
+  const [verAvisos, setVerAvisos] = useState(false)
   const [dados, setDados] = useState<Resposta | null>(null)
   const [erro, setErro] = useState<string | null>(null)
   const [aoVivo, setAoVivo] = useState(false)
@@ -740,9 +741,52 @@ export default function Painel() {
             </section>
           )}
 
+          {/*
+            Os avisos ficam em um so, aberto sob demanda.
+            Cinco tarjas empilhadas tomavam a primeira tela inteira e
+            empurravam TODO numero para baixo da dobra: quem abria o painel
+            lia um muro de texto antes do faturamento. O aviso continua
+            inteiro - nenhum sumiu, nenhum foi encurtado -, mas parado em uma
+            linha ate alguem querer ler.
+          */}
           {alertas.length > 0 && (
-            <section style={{ display: 'grid', gap: 8, marginBottom: 16 }}>
-              {alertas.map((a) => <div key={a} className="alert"><span>!</span><div>{a}</div></div>)}
+            <section style={{ marginBottom: 16 }}>
+              {alertas.length === 1 ? (
+                <div className="alert"><span>!</span><div>{alertas[0]}</div></div>
+              ) : (
+                <div className="alert" style={{ display: 'block' }}>
+                  <button
+                    type="button"
+                    onClick={() => setVerAvisos((v) => !v)}
+                    aria-expanded={verAvisos}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 8, width: '100%',
+                      background: 'none', border: 0, padding: 0, cursor: 'pointer',
+                      font: 'inherit', color: 'inherit', textAlign: 'left',
+                    }}
+                  >
+                    <span style={{ flex: '0 0 auto' }}>!</span>
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <b>{alertas.length} avisos</b> sobre como ler estes numeros
+                      {!verAvisos && (
+                        <span className="muted" style={{
+                          display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                        }}>
+                          {alertas[0]}
+                        </span>
+                      )}
+                    </span>
+                    <span className="muted" style={{ flex: '0 0 auto', fontSize: 11.5 }}>
+                      {verAvisos ? 'esconder' : 'ver todos'}
+                    </span>
+                  </button>
+                  {verAvisos && (
+                    <ul style={{ margin: '10px 0 0', paddingLeft: 18, display: 'grid', gap: 7 }}>
+                      {alertas.map((a) => <li key={a}>{a}</li>)}
+                    </ul>
+                  )}
+                </div>
+              )}
             </section>
           )}
 
@@ -768,22 +812,99 @@ export default function Painel() {
           {temAtendimento && (
           <section id="tempo" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)', gap: 13, marginBottom: 16 }} className="grid-2">
             <div className="card">
+              {/*
+                Em "tudo junto" o grafico de cima e MENSAL, nao diario.
+                O diario so sabe desenhar o atendimento — a venda online vem
+                fechada por mes — e deixar o maior grafico da pagina de fora
+                de quase metade do faturamento e pior que trocar a escala.
+                A barra inteira e o total do mes; o pedaco colorido e o online.
+              */}
               <div className="card-head">
-                <h2 className="card-title">Faturamento por dia</h2>
+                <h2 className="card-title">{tudo ? 'Faturamento por mes' : 'Faturamento por dia'}</h2>
                 <p className="card-sub">
-                  por {r?.dataCampo === 'mes de competencia' ? 'data da venda' : (r?.dataCampo ?? 'dia')} · faixa cinza = fim de semana
-                  {tudo && ' · so o atendimento: a venda online nao tem dia'}
+                  {tudo
+                    ? 'barra inteira = total do mes · pedaco em verde-agua = venda online'
+                    : `por ${r?.dataCampo ?? 'dia'} · faixa cinza = fim de semana`}
                 </p>
               </div>
-              <TimeSeries dados={serieFaturamento} id="fat" rotulo="Faturamento por dia" />
+              {tudo ? (
+                <BarList
+                  larguraRotulo={74}
+                  formatar={brl}
+                  cor="var(--i-vendas)"
+                  corParte="var(--i-reserva)"
+                  vazio="Sem faturamento no recorte."
+                  itens={meses.map((m) => ({
+                    chave: m.mes,
+                    rotulo: mesCurto(m.mes),
+                    valor: m.total,
+                    parte: m.online,
+                    detalhe: m.online ? pct(m.total ? m.online / m.total : 0) : 'sem online',
+                    dica: (
+                      <>
+                        <div><b>{mesCurto(m.mes)}</b> · {brl2(m.total)} no total</div>
+                        <div>{brl2(m.faturamento)} atendimento · {num(m.vendas)} venda(s)</div>
+                        <div>
+                          {m.online
+                            ? `${brl2(m.online)} venda online`
+                            : 'venda online ainda nao publicada neste mes'}
+                        </div>
+                        {m.online > 0 && (
+                          <div className="muted">{pct(m.online / m.total)} do mes entrou pelo site</div>
+                        )}
+                      </>
+                    ),
+                  }))}
+                />
+              ) : (
+                <TimeSeries dados={serieFaturamento} id="fat" rotulo="Faturamento por dia" />
+              )}
             </div>
 
             <div className="card">
               <div className="card-head">
-                <h2 className="card-title">{r?.dimensao ?? 'Faturamento por canal'}</h2>
-                <p className="card-sub">{r?.dimensaoSub ?? ''}</p>
+                <h2 className="card-title">{tudo ? 'Faturamento por origem' : (r?.dimensao ?? 'Faturamento por canal')}</h2>
+                <p className="card-sub">
+                  {tudo
+                    ? 'quem fechou a venda: as duas equipes de atendimento e o proprio site'
+                    : (r?.dimensaoSub ?? '')}
+                </p>
               </div>
-              <BarList larguraRotulo={132} formatar={brl} itens={dimItens(dados?.canais)} />
+              {/*
+                A venda online E uma origem — e a maior delas em varios meses.
+                Deixar so RelayOn e Rede dos Sonhos aqui respondia "de onde vem
+                o atendimento", quando a pergunta da fonte combinada e "de onde
+                vem o faturamento da rede".
+              */}
+              <BarList
+                larguraRotulo={132}
+                formatar={brl}
+                itens={tudo
+                  ? [
+                      // Em "tudo junto" todas as origens passam a medir na
+                      // MESMA unidade: participacao no faturamento. A contagem
+                      // de vendas nao existe para o site, e misturar "3.342v"
+                      // com "44,8%" na mesma lista nao deixa comparar nada.
+                      ...dimItens(dados?.canais).map((i) => ({
+                        ...i,
+                        detalhe: faturamentoTotal ? pct(i.valor / faturamentoTotal) : undefined,
+                      })),
+                      {
+                        chave: 'venda-online',
+                        rotulo: 'Venda online (site)',
+                        valor: onlineTotal,
+                        detalhe: faturamentoTotal ? pct(onlineTotal / faturamentoTotal) : undefined,
+                        dica: (
+                          <>
+                            <div><b>Venda online (site)</b></div>
+                            <div>{brl2(onlineTotal)}</div>
+                            <div className="muted">reserva fechada pela Omnibees, sem atendente</div>
+                          </>
+                        ),
+                      },
+                    ].sort((a, b) => b.valor - a.valor)
+                  : dimItens(dados?.canais)}
+              />
             </div>
           </section>
           )}
@@ -793,12 +914,14 @@ export default function Painel() {
           <section id="online" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)', gap: 13, marginBottom: 16 }} className="grid-2">
             <div className="card">
               <div className="card-head">
-                <h2 className="card-title">Venda online por mes</h2>
+                <h2 className="card-title">{tudo ? 'Faturamento por dia' : 'Venda online por mes'}</h2>
                 <p className="card-sub">
-                  reserva fechada no site, pelo mes de competencia
-                  {tudo && ' · a barra mede so o online; o total do mes esta na tabela abaixo'}
+                  {tudo
+                    ? 'so o atendimento — a venda online vem fechada por mes, nao por dia · faixa cinza = fim de semana'
+                    : 'reserva fechada no site, pelo mes de competencia'}
                 </p>
               </div>
+              {tudo ? <TimeSeries dados={serieFaturamento} id="fat" rotulo="Faturamento por dia" /> : (
               <BarList
                 larguraRotulo={74}
                 cor="var(--i-reserva)"
@@ -823,6 +946,7 @@ export default function Painel() {
                   ),
                 }))}
               />
+              )}
             </div>
 
             <div className="card">
